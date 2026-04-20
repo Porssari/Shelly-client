@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "shelly-api-docs": {
+      "type": "url",
+      "url": "https://shelly-api-docs.mcp.shelly.link/mcp"
+    }
+  }
+}
