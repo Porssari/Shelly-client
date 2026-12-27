@@ -1,233 +1,24 @@
-# Shelly-client
-Porssari client scripts for Shelly devices
+# Pörssärin Shelly-ohjausskripti 2.0
 
-## Shelly MQTT 4.1.5
+[Ohjausskripti](release/porssari-main-script.js) hakee Pörssäristä kanavakohtaiset aikataulut ja kytkee Shellyn releet niiden mukaan. Voit muuttaa ohjausasetuksia Pörssärissä muokkaamatta skriptiä.
 
-[Lähdekoodi](daily/porssari-shelly-v1-4.1.5.js) · [Tiivistetty laiteversio](daily/porssari-shelly-v1-4.1.5.min.js) · [Simulaatiot](daily/porssari-shelly-v1.test.mjs)
+## Käyttöönotto
 
-Päivitä samaan skriptipaikkaan. 4.1.4:n asetukset, ulkoisen kytkimen etusija, MQTT-viestit, HTTPS-heartbeat ja flash-tallennusmuoto säilyvät. Aseta ulkoinen tulo tilaan `switch` ja releen tulotila arvoon `detached`. Tarkemmat asennusohjeet ovat [4.1.4:n kohdalla](#shelly-mqtt-414).
+Tarvitset skriptejä tukevan Shelly-laitteen, jossa on laiteohjelmisto 1.0.3 tai uudempi.
 
-Skripti käyttää suoraa viitettä `Array.isArray`-metodiin ja vanhojen aikataulujen varttipyöristyksessä `Math.round`-metodia. Adler-32-laskenta tekee jakojäännökset vasta kunkin enintään 1 024 tavun lohkon lopussa. Se tarkistaa samalla ASCII-merkit, jolloin jo tarkistettua tekstiä ei tarvitse käydä uudelleen läpi. RegExp-tukea ei tarvita.
+1. Lisää Shelly Pörssärin laitehallintaan ja määritä ohjattavien kanavien asetukset. Katso [Pörssärin käyttöönotto-ohjeet](https://docs.porssari.fi/).
+2. Kopioi [ohjausskriptin lähdekoodi](release/porssari-main-script.js) Shellyn skriptieditoriin ja tallenna se.
+3. Käynnistä skripti ja ota automaattinen käynnistys käyttöön, jotta ohjaus jatkuu myös sähkökatkon jälkeen.
+4. Tarkista skriptin lokista versio `Shelly-2.0` ja ensimmäisen onnistuneen haun ilmoitus `Get controls successful. Code 200.`
 
-### Vertailu versioon 4.1.4
+## Miten ohjaus toimii?
 
-| Mittaus tiivistetyllä skriptillä | 4.1.4 | 4.1.5 |
-|---|---:|---:|
-| Tiedoston koko tavuina | 28 675 | 28 664 |
-| Tulkin muistiyksiköt kahden kanavan aikataulun aktivoinnin ja uudelleenkytkennän jälkeen | 2 187 | 2 176 |
-| Suurin käsittelyvaiheiden välissä havaittu muistiyksikkömäärä 1 024 tapahtuman latauksessa | 4 453 | 4 442 |
-| 1 024 tapahtuman aikataulun käsittely | 521,8 ms | 402,4 ms |
-| Kahden releen samanaikaisen siirtymän käsittely | 51,6 ms | 24,6 ms |
+Ensimmäisen onnistuneen haun jälkeen skripti asettaa releet Pörssärin ilmoittamiin tiloihin. Se tarkistaa aikataulun 15 sekunnin välein ja hakee päivityksiä palvelimelta noin viiden minuutin välein. Skripti muistaa kunkin kanavan viimeisimmän ohjausajan, jotta samaa aikataulumerkintää ei suoriteta uudelleen.
 
-Vertailu tehtiin Espruino 2v28:n Linux-tulkilla simuloiduilla Shelly-rajapinnoilla. Ajat ovat yhdeksän vuorottelevan ajon mediaaneja ja sisältävät testikehyksen työn. Muisti mitattiin kolmesti `process.memory().usage`-arvosta. Mukana on myös testikehys. Latauksen aikana muisti luettiin käsittelijöiden jälkeen, joten käsittelijän sisäinen huippu voi olla suurempi. Käytä laitteella `Script.GetStatus`-arvoja todellisen muistinkulutuksen ja kuormituksen tarkistamiseen. Mittaukset eivät kuvaa releen fyysistä vasteaikaa.
+**Verkkokatkon aikana** Shelly jatkaa ohjausta muistissa olevan aikataulun mukaan. Jos aikataulu vanhenee ennen seuraavaa onnistunutta hakua, skripti käynnistää Shellyn uudelleen. Käynnistyksen jälkeen ohjaus edellyttää uutta onnistunutta hakua.
 
-Luo tiivistetty tiedosto ja aja simulaatiot projektin juuresta. Valinta `--optimized` sisältää myös 4.1.4:n testit. Valinta `--priority` ajaa 4.1.4:n erikseen.
+## Valinnainen valvontaskripti
 
-```bash
-src=daily/porssari-shelly-v1-4.1.5.js
-{ head -n 5 "$src"; tail -n +6 "$src" | terser --mangle 'toplevel,reserved=[active]' --format max_line_len=256; } > daily/porssari-shelly-v1-4.1.5.min.js
-deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --optimized
-deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --optimized --min
-```
+[Valvontaskripti](release/porssari-monitor-script.js) tarkistaa kahden minuutin välein, onko ohjausskripti käynnissä, ja käynnistää sen tarvittaessa uudelleen.
 
-## Shelly MQTT 4.1.4
-
-[Lähdekoodi](daily/porssari-shelly-v1-4.1.4.js) · [Tiivistetty laiteversio](daily/porssari-shelly-v1-4.1.4.min.js) · [Simulaatiot](daily/porssari-shelly-v1.test.mjs)
-
-Gen2–4, firmware 1.7.x tai uudempi. Päivitä samaan skriptipaikkaan ja säilytä laitteen omat asetukset. Versio lukee 4.1.3:n aikataulun ja kirjanpidon myös ilman verkkoa. MQTT-viestit, aiheet ja HTTPS-heartbeat säilyvät 4.1.3:n mukaisina. Pidä laitekohtaiset tunnukset poissa julkisesta lähdekoodista.
-
-**Ulkoinen kytkin on etusijalla.** Valitse [tulon tyypiksi `switch`](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Input/) ja [releen tulotilaksi `detached`](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Switch/). Tarkista tulon mahdollinen käänteinen logiikka. Tilattomalla painikkeella ei ole pysyvää aktiivista tilaa.
-
-- Aktiivinen `input:N` pitää `switch:N`-lähdön päällä. Skripti tarkistaa tulon jo tunnistaessaan releen käynnistyksessä. Tulon ohjaus voi edetä, vaikka työjono odottaa toisen releen tai MQTT-asetuksen vastausta. Enintään kolme tulon ohjauskutsua voi odottaa vahvistusta kerralla.
-- Tulon vapautuessa käytetään voimassa olevaa pakko-ohjausta, ajantasaista aikataulua tai varatilaa. Jos mitään niistä ei ole, palautetaan ennen pakotusta havaittu tila. Tämä aiempi tila säilyy vain RAM-muistissa. Tulon peittämä kertakäsky merkitään käsitellyksi.
-- Jo lähetettyä relekutsua ei voi peruuttaa. Skripti tarkistaa lähdön tilamuutoksista ja sekunnin välein ja korjaa havaitsemansa OFF-tilan, jos tulo on edelleen aktiivinen. Ohjaus edellyttää toimivaa skriptiä ja relettä. Vasteaika on mitattava laitteella.
-- MQTT-yhteyden tapahtumakäsittelijät palauttavat tilaukset myös lyhyen katkon jälkeen. Jos aikataulu puuttuu, sen tilaus uusitaan. Samaan aikaan päättyvien pakotusten kirjanpito tallennetaan yhdellä kirjoituksella, kun lähtöjä ei tarvitse muuttaa.
-
-Luo tiivistetty versio ja aja testit projektin juuressa. `--priority` valitsee 4.1.4:n ja sisältää myös 4.1.3:n yhteiset testit.
-
-```bash
-src=daily/porssari-shelly-v1-4.1.4.js
-{ head -n 5 "$src"; tail -n +6 "$src" | terser --mangle 'toplevel,reserved=[active]' --format max_line_len=256; } > daily/porssari-shelly-v1-4.1.4.min.js
-deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --priority
-deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --priority --min
-```
-
-Simulaatio käyttää virtuaalikelloa. Tarkista [Shellyn muokatulla Espruino-tulkilla](https://shelly-api-docs.shelly.cloud/gen2/Scripts/Overview/) todellinen vaste sekä [Script.GetStatus](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Script/)-arvot `mem_peak`, `mem_free`, `cpu` ja `errors` käynnistyksessä, aikataulun vaihtuessa ja yhteyskatkossa.
-
-## Shelly MQTT 4.1.3
-
-[Ohjausskripti](daily/porssari-shelly-v1-4.1.3.js) ja [tiivistetty laiteversio](daily/porssari-shelly-v1-4.1.3.min.js) käyttävät laitekohtaista metatietoa. **Palvelimen on tuettava uusia aiheita ennen käyttöönottoa.** Päivitä samaan skriptipaikkaan. 4.1.3 palauttaa vanhan 4.1.2-aikataulun myös ilman verkkoa. Ensimmäisen erillisen aikataulun version pitää ylittää vanha aktiivinen versio ja mahdollinen odottava versio. Vanhan yhdistetyn aiheen uusia viestejä ei tilata.
-
-### Julkaisu ja synkronointi
-
-Käytä etuliitettä `<topic_prefix>/porssari/v1`. Salli laitteelle vain seuraavat MQTT-oikeudet. Paikallinen työjono, automaattiset yhteysasetukset, MQTT-RPC:n esto ja HTTPS-heartbeat säilyvät.
-
-| Aihe | Laitteen oikeus | Toiminta |
-|---|---|---|
-| `/meta` | Luku | Pysyvä tilaus, yksi koko laitteen tilannekuva |
-| `/schedule` | Luku | Tilapäinen tilaus puuttuvalle aikataululle |
-| `/probe` | Luku | Pysyvä tilaus, palvelimen tilakysely |
-| `/ack` | Kirjoitus | Vastaus tilakyselyyn, ei retain-lippua |
-
-Julkaise ensin `/schedule`, sitten siihen viittaava `/meta`, molemmat retain-lipulla ja QoS-tasolla 1. Saman aikatauluversion sisällön on pysyttävä muuttumattomana. Kasvata metatiedon `rev`-arvoa jokaisella päivityksellä. Kasvata `schedule_rev`-arvoa vain aikataulun vaihtuessa. Molemmissa viesteissä pitää olla sama laitesidos, sukupolvi ja nouseva kanavajärjestys.
-
-#### Esimerkki aiheesta `/meta`
-
-```json
-{
-  "v": 2, "binding": 27, "generation": 3,
-  "rev": 405, "schedule_rev": 127,
-  "base": 1800000000, "calculated": -300,
-  "channels": [[0, 1, 0, 1200], [1, 0, null, null]]
-}
-```
-
-`base` on viestin UTC-aika Unix-sekunteina. Viimeisin onnistunut laskenta valmistui esimerkissä 300 sekuntia aiemmin. Skripti tarkistaa `calculated`-kentän ja ratkaisee lataustarpeen version perusteella. Enimmäiskoko on 1 024 tavua. Lähetä jokaisella päivityksellä kaikki kanavat.
-
-Rivi on `[rele, tavoitetila, viimeisin päivitys, pakko-ohjauksen loppu]`. Ajat ovat kokonaisia sekunteja suhteessa tämän viestin alkuhetkeen. Säilytä saman käskyn absoluuttinen aikaleima myös uuden alkuhetken yhteydessä. Saman kanavan uusien käskyjen aikaleimojen pitää kasvaa.
-
-- `[0,1,0,1200]` pakottaa releen 0 päälle 20 minuutiksi. Määräaika toimii myös ilman verkkoyhteyttä, kun laitteen kello on ajassa.
-- `[0,0,-1200,null]` tarkoittaa 20 minuuttia vanhaa kertakäskyä. Shelly toteuttaa sen kerran, kun oikea aikataulu on käytettävissä ja kanavalla ei ole ollut myöhempää siirtymää. Toisen kanavan siirtymä ei vanhenna käskyä. Erillistä 15 minuutin aikarajaa ei ole.
-- Kun pakotus perutaan tai päättyy, lähetä seuraavassa tilannekuvassa molemmat aikakentät tyhjinä, esimerkiksi `[0,0,null,null]`. Jos pelkkä päättymisaika poistetaan, alkuperäisen pakotuksen aikana verkosta poissa ollut laite voisi tulkita aikaleiman uudeksi kertakäskyksi.
-
-Ulkoinen aktiivinen `input:N` pakottaa aina saman numeron releen päälle. Signaalin poistuessa voimassa oleva pakko-ohjaus jatkuu. Aikataulu etenee molempien pakotusten aikana. Pakotuksen päättyessä rele palaa ajantasaiseen aikatauluun, varatilaan tai näiden puuttuessa RAM-muistissa olevaan aiempaan tilaan. Kertakäsky vaikuttaa vain kerran. Ulkoisen signaalin peittämä käsky merkitään käsitellyksi.
-
-#### Esimerkki aiheesta `/schedule`
-
-```json
-{
-  "v": 2, "binding": 27, "generation": 3, "rev": 127,
-  "base": 1800000000, "until": 1800007200,
-  "channels": [[0, 0, -300], [1, 0, null]],
-  "failsafe": {"mode": "state", "state": 0},
-  "codec": 1, "count": 2, "data": "hAcDhAcA",
-  "cid": "34a4087024fdc10cdc979852e0c21ff4"
-}
-```
-
-Aikataulun rivi on `[rele, lähtötila, viimeisin aikataulusiirtymä]`. Viimeinen kenttä on sekunteja suhteessa aikataulun omaan `base`-aikaan tai `null`. Lähtötila ei yksinään aiheuta kytkentää. Tapahtumien koodaus ja enimmäiskoko 4 096 tavua ovat samat kuin 4.1.2:ssa. Esimerkissä molemmat kanavat ovat aikataulun mukaan päällä 900 sekunnin kohdalla ja pois päältä 1 800 sekunnin kohdalla.
-
-Shelly hyväksyy vain pyydetyn version. Se poistaa tilauksen, kun aikataulu on tarkistettu ja tallennettu aktiiviseksi tai odottamaan alkuaikaa. Jos viesti puuttuu, tilaus uusitaan 30 sekunnin kuluttua. Uusi metatieto voi vaihtaa pyydetyn version kesken latauksen. Edellinen voimassa oleva aikataulu toimii vaihdon ajan.
-
-Flashin `journal`-tietueessa säilyvät versiot, kanavien päivitysajat, tavoitetilat, pakotusten määräajat ja käsittelytilat. Pelkkä metatiedon muutos päivittää kirjanpitoa koskematta aikataulupankkeihin. Jos aikataulupankki vioittuu ja kirjanpito on ehjä, skripti käyttää varatilaa ja pyytää aikataulun uudelleen. Saman version korjauksessa tarkistussumman on täsmättävä. Vaurioitunut kirjanpito estää uudet verkko-ohjaukset.
-
-Kuittauksen `meta_rev` kertoo viimeisimmän hyväksytyn metatiedon version. `mask` kuvaa aikataulua ja kanavarivin viimeinen kenttä todellista lähtöä. Pakko-ohjauksen peittämän aikataulupyynnön tulos on `unknown`.
-
-### Simulaatio ja muistivertailu 4.1.2:een
-
-Mittaus käyttää samansisältöistä yhden kanavan 1 024 tapahtuman aikataulua molempien versioiden v2-muodossa. Kaikki arvot ovat tavuja. MQTT-luvut kattavat tiiviin JSON-hyötykuorman.
-
-| Mittaus | 4.1.2 | 4.1.3 |
-|---|---:|---:|
-| Ensimmäinen lataus yhteensä | 3 652 | 3 763 |
-| Ensimmäisen latauksen suurin viesti | 3 652 | 3 634 |
-| Uudelleenyhteys samalla aikataululla | 3 652 | 129 |
-| Käynnistyksessä jäsennetty aikataulun otsake | 236 | 218 |
-| Purettu tapahtumadata ajossa | 384 | 384 |
-| Purettu tapahtumadata aikataulun vaihdossa | 768 | 768 |
-| Flashin kirjanpitotietue ensimmäisen aktivoinnin jälkeen | 169 | 205 |
-| Tiivistetyn skriptin tiedostokoko | 24 231 | 27 414 |
-
-Suurin säästö tulee uudelleenyhteydessä vastaanotettavasta ja jäsennettävästä viestistä. Ensilatauksessa 4.1.3 saa kaksi viestiä. Uusi ohjauslogiikka ja kanavakohtainen tila vievät lisää tilaa. Simulaatio ei mittaa mJS:n kokonaismuistia. Tarkista laitteelta `Script.GetStatus`-arvot `mem_used` ja `mem_peak`.
-
-Luo tiivistetty kopio ja aja [simulaatio](daily/porssari-shelly-v1.test.mjs) projektin juuressa. Vertailuversiolle 4.1.2 jätä `--split` pois.
-
-```sh
-src=daily/porssari-shelly-v1-4.1.3.js
-{ head -n 5 "$src"; tail -n +6 "$src" | terser --mangle 'toplevel,reserved=[active]' --format max_line_len=256; } > daily/porssari-shelly-v1-4.1.3.min.js
-deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --split
-deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --split --min
-```
-
-## Shelly MQTT 4.1.2
-
-[Ohjausskripti](daily/porssari-shelly-v1-4.1.2.js) ja sen [tiivistetty laiteversio](daily/porssari-shelly-v1-4.1.2.min.js) ovat Gen2–4-laitteiden kehitysversioita firmwarelle 1.7.x tai uudemmalle. Valitse laitteelle vain toinen versio. Kirjasto täyttää `DEVICE_UUID`- ja `HEARTBEAT_URL`-paikkamerkit. Ensirekisteröinti tarvitsee myös liitoskoodin. Päivityksessä säilytä sama skriptipaikka, rekisteröintitunniste ja tallennustiedot. Vältä kahden ohjausskriptin samanaikaista ajoa samoilla releillä.
-
-**Ulkoinen kytkin** vaikuttaa myös ilman verkkoa ja ennen rekisteröintiä. Valitse Shellyssä [tulon tyypiksi `switch`](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Input/) ja [releen tulotilaksi `detached`](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Switch/), jotta laite ei kytke relettä itsenäisesti ennen skriptin tilalukua. Tarkista tulon mahdollinen käänteinen logiikka. Skripti ei muuta näitä laiteasetuksia.
-
-- Jokainen aktiivinen `input:N` pakottaa `switch:N`-lähdön päälle myös varatilassa. Tilaton painike ei aktivoi pakotusta.
-- Signaalin poistuessa rele seuraa voimassa olevaa aikataulua tai varatilaa. Jos kanavalle ei ole kumpaakaan, skripti palauttaa ennen signaalia havaitun tilan. Tämä aiempi tila säilyy vain RAM-muistissa. Kesken signaalin käynnistynyt skripti käyttää ensimmäistä havaitsemaansa lähtötilaa.
-- Tilamuutos herättää työjonon, ja sekunnin välein tehtävä tarkistus varmistaa tilan. Käynnissä olevaa relekutsua ei voi peruuttaa. Jono tarkistaa tulon uudestaan kutsun valmistuttua tai aikakatkaisussa.
-
-**MQTT välittää vain tietoa.** Skripti lukee aikataulun aiheesta `<topic_prefix>/porssari/v1` ja tilakyselyn sen aliaiheesta `/probe`. Se lähettää kuittauksen aliaiheeseen `/ack`. Skripti hylkää viestit, joissa on ylimmän tason `method`-kenttä, ja toteuttaa aikataulun paikallisesti komennolla `Switch.Set`.
-
-Skripti asettaa yhteyden automaattisesti [paikallisella Shelly.call-kutsulla](https://shelly-api-docs.shelly.cloud/gen2/Scripts/APIs/Shelly/) käyttäen metodia `MQTT.SetConfig`. Se pitää [Shellyn omat MQTT-ohjauskanavat ja ilmoitukset](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Mqtt/) pois käytöstä (`enable_rpc`, `enable_control`, `rpc_ntf` ja `status_ntf` ovat `false`). Jos nämä asetukset muuttuvat hallitulla yhteydellä, skripti keskeyttää uusien viestien käsittelyn ja yrittää korjata asetukset myös HTTPS-katkon aikana.
-
-Rajaa välittäjän käyttöoikeudet laitekohtaisesti. Salli skriptille yllä mainittujen kahden aiheen luku ja kuittausaiheen kirjoitus. Estä erityisesti `<topic_prefix>/rpc` ja `<topic_prefix>/command/#`, jotta esto toimii myös ennen skriptin käynnistymistä ja asetusten korjauksen aikana.
-
-Työjono säilyttää uusimman tavoitteen kanavaa kohti ja ajaa yhden paikallisen RPC-kutsun kerrallaan. HTTPS-heartbeat voi edetä rinnalla. Aikataulun tarkistus ja tallennus etenevät pienissä erissä. Toteutumatta jäänyt pyyntö saa kuittauksessa tuloksen `unknown`.
-
-### Suhteelliset sekunnit
-
-4.1.2 lukee nykyisen `v:1`-aikataulun sekä kokeellisen `v:2`-aikataulun samasta aiheesta. Seuraava esimerkki näyttää uuden viestin.
-
-```json
-{
-  "v": 2, "binding": 27, "generation": 3, "rev": 127, "settings": 9,
-  "base": 1800000000, "until": 1800007200,
-  "channels": [[0, 1, -300, 0, 1800], [1, 0, null, null]],
-  "failsafe": {"mode": "state", "state": 0},
-  "codec": 1, "count": 2, "data": "hAcDhAcA",
-  "cid": "7614b27b573cd1f1d05680967ffdf4a4"
-}
-```
-
-`base` ja `until` ovat UTC-aikoja Unix-sekunteina. Kanavarivi on `[rele, tila, viimeisin aikataulusiirtymä, viimeisin päivitys, valinnainen käskyn takaraja]`. Aikakentät ovat kokonaisia sekunteja suhteessa `base`-aikaan. Nolla tarkoittaa alkuhetkeä ja `null` puuttuvaa aikaleimaa. Positiivinen takaraja tekee rivistä heti toteutettavan käskyn. Esimerkissä rele 0 pyydetään päälle ja käsky vanhenee 1 800 sekunnissa. Releen 1 lähtötila ei aiheuta kytkentää.
-
-`data` käyttää edelleen Base64-koodattuja tapahtumia. Ensimmäinen aikaväli lasketaan alkuhetkestä ja seuraavat edellisestä tapahtumasta. Jokaista positiivista ULEB128-sekuntilukua seuraa yksi kaikkien kanavien tilatavu, jonka vähiten merkitsevä bitti vastaa ensimmäistä kanavariviä. Esimerkissä molemmat kanavat ovat päällä 900 sekunnin kohdalla ja pois päältä 1 800 sekunnin kohdalla.
-
-Palvelimen on säilytettävä saman tapahtuman absoluuttinen aika myös alkuhetken vaihtuessa. Anna saman kanavan eri päivityksille kasvavat sekuntiarvot. Jos muutoksia tulee saman sekunnin aikana, yhdistä ne viimeiseen tavoitetilaan ennen julkaisua. Kuittauksen kanavarivillä `v:2` käyttää päivityksen ja siirtymän tunnisteina absoluuttisia sekunteja. Puuttuva tunniste on 0. Kuittauksen, tilakyselyn ja heartbeat-yhteyden protokollaversio säilyy ykkösenä.
-
-**Käyttöönotto edellyttää palvelintukea.** Ensimmäinen aktivoitu aikataulu lukitsee viestimuodon laitesidokselle, koska vanhat laskurit ja varttitunnisteet eivät ole vertailukelpoisia sekuntien kanssa. Vanha laitesidos jatkaa `v:1`-muodolla ja saa lohkoluvun käyttöön heti. Kokeile `v:2`-muotoa uudella sidoksella. Olemassa olevien sidosten siirto vaatii erikseen sovitun palvelinmuutoksen.
-
-### Flash-muisti ja MQTT-aiheet
-
-Vastaanotossa koko MQTT-viesti (enintään 4 096 tavua) käy muistissa. Skripti tallentaa sen otsaketietoineen toiseen kahdesta pankista. Kummassakin on neljä 1 024 tavun avainta ja yksi hakemisto. Laitetunnusten ja toteutuneiden ohjausten kirjanpidon kanssa käytössä on enintään 12 [Script.storage-avainta](https://shelly-api-docs.shelly.cloud/gen2/Scripts/APIs/Shelly/).
-
-Käynnistyksessä skripti tarkistaa pankin lohkoittain ja kokoaa JSON-jäsentimelle vain otsaketiedot. Se tarkistaa tapahtumat 32 tapahtuman erissä ennen aktivointia. Ajon aikana skripti lukee seuraavat 512 Base64-merkkiä tarpeen mukaan, tarkistaa luettujen lohkojen eheyden ja säilyttää enintään 384 purettua tavua aikataulua kohti. Tilapäinen kellokatko säilyttää lukukohdan. Viimeisen tapahtuman lukeminen vapauttaa puskurin.
-
-4.1.1:n pankista puuttuu tietokentän sijainti. Sen palautus vaatii koko viestin jäsentämisen, kunnes uusi aikataulu korvaa sen. Jos vanhan viestin Base64-merkkijono sisältää JSON-merkintätavan pakomerkkejä, myös koodattu merkkijono voi jäädä muistiin ajon ajaksi.
-
-Erillinen `/meta` sopisi tietoihin, jotka voidaan menettää uudelleenkäynnistyksessä. Mahdollisen `/schedule`-viestin on yksinään riitettävä ohjaukseen ilman verkkoa. Siihen kuuluvat tapahtumien lisäksi voimassaolo, kanavat ja lähtötilat, käskyjen tunnisteet, varatila sekä sidoksen ja julkaisun tunnisteet. 4.1.2 käyttää edelleen yhtä aikatauluviestiä, joten eri päivityskertojen tietoja ei tarvitse yhdistää laitteessa.
-
-### Muistivertailu simulaatiossa
-
-Sama `v:1`-syöte molemmille versioille. Luvut kertovat, montako tavua purettua tapahtumadataa skripti säilytti ennen ensimmäistä siirtymää.
-
-| Aikataulu | 4.1.1 | 4.1.2 |
-|---|---:|---:|
-| 95 tapahtumaa | 285 | 285 |
-| 760 tapahtumaa | 1 615 | 384 |
-| 1 024 tapahtumaa | 2 176 | 384 |
-| 1 024 tapahtumaa, täysi tietokenttä | 2 560 | 384 |
-
-Täyden aikataulun vaihdossa aktiivisen ja tarkistettavan aikataulun puretun datan yhteismäärä pieneni 5 120 tavusta 768 tavuun. Testissä 4 096 tavuun täytetyn viestin palautus antoi JSON-jäsentimelle aiemman 4 096 tavun sijaan 680 tavua. Aikataulun tallennusavainten lukukerrat kasvoivat käynnistyksessä 4:stä 15:een ja koko aikataulun ajossa 0:sta 9:ään. Tiivistetyn skriptin tiedostokoko kasvoi 22 523 tavusta 24 231 tavuun.
-
-Luvut eivät mittaa mJS:n koko muistinkäyttöä. Lisäksi muistia vievät muun muassa skripti, oliot, saapuva viesti ja väliaikaiset merkkijonot. Tarkista laitteella [Script.GetStatus](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Script/)-vastauksen `mem_used` ja `mem_peak` käynnistyksessä, päivityksessä ja ajossa.
-
-Muokkaa luettavaa lähdetiedostoa. Luo tiivistetty kopio projektin juuressa Terserillä (testattu versiolla 5.46.1). Ensimmäiset viisi riviä säilyvät sellaisinaan kirjastoa ja liitoskoodia varten.
-
-```sh
-src=daily/porssari-shelly-v1-4.1.2.js
-{ head -n 5 "$src"; tail -n +6 "$src" | terser --mangle 'toplevel,reserved=[active]' --format max_line_len=256; } > daily/porssari-shelly-v1-4.1.2.min.js
-```
-
-### Palautuminen ja testaus
-
-Kaksi tallennuspankkia suojaavat aktiivisen aikataulun päivityksen keskeytyessä. Jos odottavan aikataulun tiedot ovat yhä kokonaan ehjät, skripti voi palauttaa myös sen. Osittain ylikirjoitettu ehdokas hylätään ja tarvitaan uusi toimitus.
-
-Suorita [simulaatio](daily/porssari-shelly-v1.test.mjs) projektin juuresta. Kaksi viimeistä komentoa ajavat yhteiset testit [vertailuversiolle 4.1.1](daily/porssari-shelly-v1-4.1.1.js).
-
-```sh
-testfile=daily/porssari-shelly-v1.test.mjs
-deno test --allow-read=daily "$testfile"
-deno test --allow-read=daily "$testfile" -- --min
-deno test --allow-read=daily "$testfile" -- --baseline
-deno test --allow-read=daily "$testfile" -- --baseline --min
-```
-
-Ennen käyttöönottoa varmista laitekohtaisesti käynnistys, muistinkulutus, kytkimen ja releen todellinen vaste sekä palautuminen sähkökatkosta.
-
-## Dokumentaatio
-
-- [Shelly API Docs MCP — ohje agenteille](docs/shelly-api-docs-mcp-agents.md)
+Asenna valvontaskripti omaan skriptipaikkaansa. Tarkista, että `MonitoredScript1` vastaa ohjausskriptin tunnusta. Oletusarvo on `"1"`.
