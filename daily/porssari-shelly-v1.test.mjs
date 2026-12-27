@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const baseline = Deno.args.includes("--baseline");
-const split = Deno.args.includes("--split");
-const version = split ? "4.1.3" : baseline ? "4.1.1" : "4.1.2";
+const optimized = Deno.args.includes("--optimized");
+const priority = optimized || Deno.args.includes("--priority");
+const split = priority || Deno.args.includes("--split");
+const version = optimized ? "4.1.5" : priority ? "4.1.4" : split ? "4.1.3" : baseline ? "4.1.1" : "4.1.2";
 const suffix = Deno.args.includes("--min") ? ".min.js" : ".js";
 function loadScript(v) {
   return readFileSync(new URL(`./porssari-shelly-v1-${v}${suffix}`, import.meta.url), "utf8")
@@ -19,18 +21,21 @@ const metaTopic = topic + "/meta";
 const scheduleTopic = topic + "/schedule";
 const base = 1800000000;
 
+function encodedRecord(body) {
+  let a = 1;
+  let b = 0;
+  for (const char of body) {
+    a = (a + char.charCodeAt(0)) % 65521;
+    b = (b + a) % 65521;
+  }
+  return JSON.stringify([b * 65536 + a, body]);
+}
+
 function rewriteRecord(storage, key, mutate) {
   const [, body] = JSON.parse(storage.get(key));
   const value = JSON.parse(body);
   mutate(value);
-  const encoded = JSON.stringify(value);
-  let a = 1;
-  let b = 0;
-  for (const char of encoded) {
-    a = (a + char.charCodeAt(0)) % 65521;
-    b = (b + a) % 65521;
-  }
-  storage.set(key, JSON.stringify([b * 65536 + a, encoded]));
+  storage.set(key, encodedRecord(JSON.stringify(value)));
 }
 
 function packageFor(version = 1) {
@@ -49,7 +54,7 @@ function packageFor(version = 1) {
   };
 }
 
-function environment(storage = new Map(), initial = {}, source = script) {
+function environment(storage = new Map(), initial = {}, sourceVersion = version) {
   const e = {
     storage,
     clock: base,
@@ -67,6 +72,7 @@ function environment(storage = new Map(), initial = {}, source = script) {
     configAttempts: [],
     chunkReads: 0,
     chunkWrites: 0,
+    journalWrites: 0,
     maxEncoded: 0,
     maxDecoded: 0,
     reboots: 0,
@@ -106,14 +112,19 @@ function environment(storage = new Map(), initial = {}, source = script) {
     }
   };
   e.tick = () => { e.advance(1000); e.drain(); };
+  e.setMqtt = online => {
+    e.mqtt = online;
+    if (online) e.onConnect?.();
+    else e.onDisconnect?.();
+  };
   e.beforeTick = ms => e.advance([...timers.values()].find(t => t.repeat).at - e.ms - ms);
   function notify(type, id, delta) {
     for (const [cb, data] of handlers) cb({ component: type + ":" + id, id, delta }, data);
   }
-  e.input = (id, state) => {
+  e.input = (id, state, drain = true) => {
     e.inputs[id] = state;
     notify("input", id, { state });
-    e.drain();
+    if (drain) e.drain();
   };
   e.manual = (id, output) => {
     e.physical[id] = output;
@@ -147,6 +158,7 @@ function environment(storage = new Map(), initial = {}, source = script) {
           if (e.failKey === key) throw Error("interrupted write");
           assert.ok(value.length <= 1024);
           if (/^b[01]p/.test(key)) e.chunkWrites++;
+          if (key === "journal") e.journalWrites++;
           storage.set(key, value);
           assert.ok(storage.size <= 12);
         },
@@ -202,6 +214,7 @@ function environment(storage = new Map(), initial = {}, source = script) {
           reply({}, 0);
         } else if (method === "Switch.Set") {
           e.writes.push({ id: params.id, on: params.on });
+          if (e.stuckRelays?.includes(params.id)) return;
           if (e.failRelay === params.id) return reply(null, -1);
           e.physical[params.id] = params.on;
           if (e.deferRelay) e.relayCallback = (res, code) => { cb(res, code); e.drain(); };
@@ -213,9 +226,12 @@ function environment(storage = new Map(), initial = {}, source = script) {
     },
     MQTT: {
       isConnected() { return e.mqtt; },
+      setConnectHandler(cb, data) { e.onConnect = () => cb(data); },
+      setDisconnectHandler(cb, data) { e.onDisconnect = () => cb(data); },
       subscribe(t, cb) {
         e.mqttTopics.push(t);
-        const plans = split && source === script ? [e.topic + "/meta", e.topic + "/schedule"] : [e.topic];
+        const plans = sourceVersion === "4.1.1" || sourceVersion === "4.1.2"
+          ? [e.topic] : [e.topic + "/meta", e.topic + "/schedule"];
         assert.ok(plans.includes(t) || t === e.topic + "/probe");
         assert.ok(!e.subscriptions.has(t));
         e.subscriptions.set(t, cb);
@@ -247,7 +263,7 @@ function environment(storage = new Map(), initial = {}, source = script) {
     assert.ok(data.length <= 384);
     return data.length;
   };
-  runInContext(source, context);
+  runInContext(sourceVersion === version ? script : loadScript(sourceVersion), context);
   e.drain();
   return e;
 }
@@ -465,7 +481,7 @@ Deno.test("MQTT reset uses HTTPS bearer and preserves the plan journal", () => {
   e.receive(topic, plan());
   e.physical[0] = false;
   const journal = e.storage.get("journal");
-  e.mqtt = false;
+  e.setMqtt(false);
   const config = packageFor(2);
   e.credential = {
     binding: config.binding,
@@ -477,7 +493,7 @@ Deno.test("MQTT reset uses HTTPS bearer and preserves the plan journal", () => {
   assert.equal(e.requests.at(-1).payload.adoption_code, undefined);
   assert.equal(e.requests.at(-1).payload.installed_config_version, undefined);
   assert.equal(e.storage.get("journal"), journal);
-  e.mqtt = true;
+  e.setMqtt(true);
   for (let i = 0; i < 8; i++) e.tick();
   assert.equal(e.requests.at(-1).payload.installed_config_version, 2);
   e.receive(topic, plan());
@@ -1101,7 +1117,7 @@ Deno.test("a queued replacement releases consumed pages and retains future event
 
 if (!baseline) {
   Deno.test("4.1.1 flash upgrades without repeating the last relay claim", () => {
-    const old = environment(new Map(), {}, loadScript("4.1.1"));
+    const old = environment(new Map(), {}, "4.1.1");
     old.tick();
     old.tick();
     const p = densePlan(127);
@@ -1527,10 +1543,10 @@ Deno.test("a held input takes priority over recovery fallback after storage dama
     assert.equal(e.chunkWrites, 1);
     const next = meta({ rev: 406, calculated: 0 });
     e.receive(metaTopic, next);
-    e.mqtt = false;
+    e.setMqtt(false);
     e.tick();
     assert.equal(e.subscriptions.size, 0);
-    e.mqtt = true;
+    e.setMqtt(true);
     e.tick();
     e.receive(metaTopic, next);
     assert.equal(e.mqttTopics.filter(t => t === scheduleTopic).length, 1);
@@ -1561,10 +1577,10 @@ Deno.test("a held input takes priority over recovery fallback after storage dama
   Deno.test("a lost retained schedule is requested again after reconnect", () => {
     const e = setup();
     e.receive(metaTopic, meta());
-    e.mqtt = false;
+    e.setMqtt(false);
     e.tick();
     assert.equal(e.subscriptions.size, 0);
-    e.mqtt = true;
+    e.setMqtt(true);
     e.tick();
     e.receive(metaTopic, meta());
     assert.ok(e.subscriptions.has(scheduleTopic));
@@ -1735,7 +1751,7 @@ Deno.test("a held input takes priority over recovery fallback after storage dama
   });
 
   Deno.test("an offline upgrade restores a 4.1.2 bank without repeating the last claim", () => {
-    const old = environment(new Map(), {}, loadScript("4.1.2"));
+    const old = environment(new Map(), {}, "4.1.2");
     old.tick();
     old.tick();
     old.receive(topic, plan());
@@ -1749,7 +1765,7 @@ Deno.test("a held input takes priority over recovery fallback after storage dama
   });
 
   Deno.test("first split schedule must be newer than both 4.1.2 banks", () => {
-    const old = environment(new Map(), {}, loadScript("4.1.2"));
+    const old = environment(new Map(), {}, "4.1.2");
     old.tick();
     old.tick();
     old.receive(topic, plan());
@@ -1795,10 +1811,290 @@ Deno.test("a held input takes priority over recovery fallback after storage dama
   });
 }
 
+if (optimized) {
+  Deno.test("four chained Adler-32 blocks and journal remain byte-compatible with 4.1.4", () => {
+    const old = environment(new Map(), {}, "4.1.4");
+    old.tick();
+    old.tick();
+    const current = setup();
+    const dense = { ...densePlan(127), v: 2, settings: undefined, channels: [[0, 0, null]] };
+    for (const e of [old, current]) {
+      e.receive(metaTopic, meta({ channels: [[0, 1, 0, null]] }));
+      e.receive(scheduleTopic, JSON.stringify(dense).padEnd(4096, " "));
+      assert.equal(e.chunkWrites, 4);
+      assert.deepEqual(e.writes, [{ id: 0, on: true }]);
+    }
+    assert.deepEqual(current.storage, old.storage);
+    const boot = environment(old.storage, { config: old.config });
+    boot.tick();
+    assert.equal(ask(boot, dense).activation, "activated");
+    assert.deepEqual(boot.writes, []);
+    assert.equal(boot.chunkWrites, 0);
+  });
+
+  Deno.test("escaped non-ASCII inside a record is rejected even with checksum -1", () => {
+    const e = setup();
+    const journal = JSON.parse(JSON.parse(e.storage.get("journal"))[1]);
+    const body = JSON.stringify({ ...journal, extra: "ä" });
+    e.storage.set("journal", JSON.stringify([-1, body]).replace("ä", "\\u00e4"));
+    const boot = environment(e.storage, { config: e.config });
+    boot.tick();
+    assert.equal(boot.subscriptions.size, 0);
+  });
+
+  Deno.test("a correctly checksummed but malformed staged manifest triggers a fresh download", () => {
+    const e = setup();
+    e.receive(metaTopic, meta());
+    e.receive(scheduleTopic, schedule({ base: base + 5 }));
+    assert.ok(!e.subscriptions.has(scheduleTopic));
+    e.storage.set("m1", encodedRecord("{"));
+    e.clock += 5;
+    e.tick();
+    assert.ok(e.subscriptions.has(scheduleTopic));
+    assert.deepEqual(e.writes, []);
+  });
+
+  Deno.test("legacy flash rounds events at +449 and +450 seconds to distinct quarters", () => {
+    const old = environment(new Map(), {}, "4.1.2");
+    old.tick();
+    old.tick();
+    const p = oneRelay({ count: 2, data: btoa("\xc1\x03\x01\x01\x00") });
+    old.receive(topic, p);
+    const boot = environment(old.storage, { config: old.config, clock: base + 449 });
+    boot.tick();
+    assert.equal(ask(boot, p).channels[0][2], base / 900);
+    boot.clock++;
+    boot.tick();
+    assert.equal(ask(boot, p).channels[0][2], base / 900 + 1);
+    assert.deepEqual(boot.writes, [{ id: 0, on: true }, { id: 0, on: false }]);
+  });
+}
+
+if (priority) {
+  const scheduled = (initial, p = schedule()) => {
+    const e = setup(initial);
+    e.receive(metaTopic, meta());
+    e.receive(scheduleTopic, p);
+    assert.equal(ask(e, p).activation, "activated");
+    return e;
+  };
+
+  const delayOtherRelay = e => {
+    e.deferRelay = true;
+    e.receive(metaTopic, meta({ rev: 406, channels: [[0, 0, null, null], [1, 1, 0, null]] }));
+    e.deferRelay = false;
+    assert.deepEqual(e.writes.at(-1), { id: 1, on: true });
+    return e.relayCallback;
+  };
+
+  Deno.test("physical ON and release complete during a lost reply on another channel", () => {
+    const e = scheduled();
+    const late = delayOtherRelay(e);
+    e.input(0, true, false);
+    e.clock++;
+    e.advance(1500);
+    assert.equal(e.physical[0], true);
+    e.input(0, false, false);
+    e.advance(100);
+    assert.equal(e.physical[0], false);
+    e.advance(7000);
+    late({}, 0);
+    assert.deepEqual(e.physical, [false, true]);
+  });
+
+  Deno.test("three unresponsive relays cannot starve the fourth physical input", () => {
+    const switchIds = [0, 1, 2, 3];
+    const e = setup({ switchIds, physical: Array(4).fill(false), stuckRelays: [0, 1, 2] });
+    for (const id of switchIds) e.input(id, true, false);
+    e.advance(2500);
+    assert.deepEqual(e.physical, [false, false, false, true]);
+    e.stuckRelays = [];
+    e.advance(4000);
+    assert.ok(e.physical.every(Boolean));
+    for (const id of switchIds) e.input(id, false, false);
+    e.advance(100);
+    assert.deepEqual(e.physical, [false, false, false, false]);
+  });
+
+  for (const boundary of ["schedule transition", "fallback"]) {
+    Deno.test("release at " + boundary + " executes once while another channel is busy", () => {
+      const p = boundary === "fallback" ? schedule({ until: base + 1800, count: 1, data: "hAcD" }) : schedule();
+      const e = scheduled({}, p);
+      e.clock = base + 1799;
+      e.tick();
+      assert.deepEqual(e.physical, [true, true]);
+      e.input(0, true);
+      e.deferRelay = true;
+      e.receive(metaTopic, meta({ rev: 406, base: e.clock, channels: [[0, 0, null, null], [1, 0, 0, null]] }));
+      e.deferRelay = false;
+      const late = e.relayCallback;
+      assert.deepEqual(e.physical, [true, false]);
+      e.clock = base + 1800;
+      e.input(0, false, false);
+      e.advance(100);
+      assert.equal(e.physical[0], false);
+      late({}, 0);
+      e.tick();
+      assert.deepEqual(e.writes.filter(w => w.id === 0).map(w => w.on), [true, false]);
+    });
+  }
+
+  Deno.test("a renewed input overrides its own completed OFF even if the reply is late", () => {
+    const e = scheduled();
+    e.input(0, true);
+    e.deferRelay = true;
+    e.input(0, false);
+    const late = e.relayCallback;
+    assert.equal(e.physical[0], false);
+    e.deferRelay = false;
+    e.input(0, true, false);
+    e.advance(100);
+    assert.equal(e.physical[0], true);
+    late({}, 0);
+    assert.equal(e.physical[0], true);
+    e.input(0, false);
+    assert.equal(e.physical[0], false);
+  });
+
+  Deno.test("clock recovery cannot replay a one-shot received under physical override", () => {
+    const e = scheduled();
+    e.input(0, true);
+    e.clock = null;
+    e.tick();
+    e.receive(metaTopic, meta({ rev: 406, channels: [[0, 1, 0, null], [1, 0, null, null]] }));
+    assert.equal(e.physical[0], true);
+    e.input(0, false);
+    e.clock = base + 1;
+    e.tick();
+    assert.equal(e.physical[0], false);
+  });
+
+  for (const scenario of ["idle", "other relay pending", "release before first queue wake"]) {
+    Deno.test("a masked one-shot cannot run after release or reboot, " + scenario, () => {
+      const e = scheduled();
+      e.input(0, true);
+      const busy = scenario === "other relay pending";
+      const late = busy ? delayOtherRelay(e) : null;
+      const command = meta({ rev: 407, channels: [[0, 1, 0, null], [1, busy ? 1 : 0, busy ? 0 : null, null]] });
+      e.rx(metaTopic, command);
+      e.advance(scenario === "release before first queue wake" ? 5 : 500);
+      e.input(0, false);
+      late?.({}, 0);
+      e.tick();
+      assert.equal(ask(e, schedule()).mask, 0);
+      assert.equal(e.physical[0], false);
+      assert.deepEqual(e.writes.filter(w => w.id === 0).map(w => w.on), [true, false]);
+      const boot = environment(e.storage, { config: e.config, physical: [...e.physical] });
+      boot.tick();
+      boot.receive(metaTopic, { ...command, rev: 408 });
+      assert.deepEqual(boot.writes, []);
+    });
+  }
+
+  Deno.test("eight simultaneous physical inputs all activate and release to the schedule", () => {
+    const switchIds = [0, 1, 2, 3, 4, 5, 6, 255];
+    const e = setup({ switchIds, physical: Array(256).fill(false) });
+    e.receive(metaTopic, meta({ channels: switchIds.map(id => [id, 0, null, null]) }));
+    e.receive(scheduleTopic, schedule({ channels: switchIds.map(id => [id, 0, null]), count: 0, data: "" }));
+    for (const on of [true, false]) {
+      for (const id of switchIds) e.input(id, on, false);
+      e.advance(100);
+      assert.ok(switchIds.every(id => e.physical[id] === on));
+    }
+    assert.equal(e.writes.length, 16);
+  });
+
+  Deno.test("held inputs beat a late OFF, manual changes and a force until each input releases", () => {
+    const e = scheduled({ physical: [true, false] });
+    e.deferRelay = true;
+    e.receive(metaTopic, meta({ rev: 406, channels: [[0, 0, 0, 1200], [1, 0, null, null]] }));
+    const late = e.relayCallback;
+    e.deferRelay = false;
+    e.input(0, true, false);
+    e.input(1, true);
+    assert.equal(e.physical[1], true);
+    late({}, 0);
+    assert.deepEqual(e.physical, [true, true]);
+    e.manual(0, false);
+    assert.equal(e.physical[0], true);
+    e.clock = base + 900;
+    e.tick();
+    e.input(0, false);
+    assert.deepEqual(e.physical, [false, true]);
+    e.input(1, false);
+    e.clock = base + 1200;
+    e.tick();
+    assert.deepEqual(e.physical, [true, true]);
+  });
+
+  Deno.test("eight simultaneous force expirations without relay changes persist once", () => {
+    const switchIds = Array.from({ length: 8 }, (_, id) => id);
+    const e = setup({ switchIds, physical: Array(8).fill(false) });
+    e.receive(metaTopic, meta({ channels: switchIds.map(id => [id, 0, 0, 60]) }));
+    e.receive(scheduleTopic, schedule({ channels: switchIds.map(id => [id, 0, null]), count: 0, data: "" }));
+    const before = e.journalWrites;
+    e.clock = base + 60;
+    e.tick();
+    e.tick();
+    assert.equal(e.journalWrites - before, 1);
+    assert.deepEqual(e.writes, []);
+  });
+
+  Deno.test("a disconnect and reconnect between ticks restore only needed subscriptions", () => {
+    const e = setup();
+    e.receive(metaTopic, meta());
+    for (const missing of [true, false]) {
+      e.setMqtt(false);
+      e.subscriptions.clear();
+      e.setMqtt(true);
+      e.drain();
+      assert.equal(e.subscriptions.has(scheduleTopic), missing);
+      if (missing) e.receive(scheduleTopic, schedule());
+      assertBaseTopics(e);
+      assert.equal(ask(e, schedule()).activation, "activated");
+    }
+    assert.equal(e.chunkWrites, 1);
+  });
+
+  Deno.test("4.1.3 upgrade reuses the saved plan and resumes its force after physical release", () => {
+    const old = environment(new Map(), {}, "4.1.3");
+    old.tick();
+    old.tick();
+    old.receive(metaTopic, meta({ channels: [[0, 0, 0, 1200], [1, 0, null, null]] }));
+    old.receive(scheduleTopic, schedule());
+    const boot = environment(old.storage, {
+      config: old.config, inputs: [true, false], clock: base + 900, mqtt: false, httpOffline: true,
+    });
+    boot.tick();
+    assert.deepEqual(boot.physical, [true, true]);
+    boot.input(0, false);
+    assert.deepEqual(boot.physical, [false, true]);
+    boot.clock = base + 1200;
+    boot.tick();
+    assert.deepEqual(boot.physical, [true, true]);
+    assert.equal(boot.chunkWrites, 0);
+  });
+}
+
 if (!baseline) {
   const rows = [[0, 0, null, null]];
   const dense = { ...densePlan(127), v: 2, settings: split ? undefined : 9, channels: split ? [[0, 0, null]] : rows };
   const retained = split ? [[metaTopic, meta({ channels: rows })], [scheduleTopic, dense]] : [[topic, dense]];
+
+  if (priority) Deno.test("physical input interrupts validation of a 1024-event schedule", () => {
+    const e = setup();
+    e.receive(metaTopic, meta({ channels: rows }));
+    e.rx(scheduleTopic, dense);
+    e.advance(60);
+    e.input(0, true, false);
+    e.advance(20);
+    assert.equal(e.physical[0], true);
+    assert.equal(e.chunkWrites, 0);
+    e.drain();
+    assert.equal(e.timelineBytes(), 384);
+    e.input(0, false);
+    assert.equal(e.physical[0], false);
+  });
 
   Deno.test("reconnect reuses the 384-byte page and receives only subscribed retained payloads", () => {
     const e = setup();
@@ -1815,9 +2111,9 @@ if (!baseline) {
     assert.equal(deliver(), split ? 129 + 3634 : 3652);
     assert.equal(e.timelineBytes(), 384);
     const writes = e.chunkWrites;
-    e.mqtt = false;
+    e.setMqtt(false);
     e.tick();
-    e.mqtt = true;
+    e.setMqtt(true);
     e.tick();
     assert.equal(deliver(), split ? 129 : 3652);
     assert.equal(e.mqttTopics.filter(t => t === (split ? scheduleTopic : topic)).length, split ? 1 : 2);

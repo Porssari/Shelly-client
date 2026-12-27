@@ -1,6 +1,59 @@
 # Shelly-client
 Porssari client scripts for Shelly devices
 
+## Shelly MQTT 4.1.5
+
+[Lähdekoodi](daily/porssari-shelly-v1-4.1.5.js) · [Tiivistetty laiteversio](daily/porssari-shelly-v1-4.1.5.min.js) · [Simulaatiot](daily/porssari-shelly-v1.test.mjs)
+
+Päivitä samaan skriptipaikkaan. 4.1.4:n asetukset, ulkoisen kytkimen etusija, MQTT-viestit, HTTPS-heartbeat ja flash-tallennusmuoto säilyvät. Aseta ulkoinen tulo tilaan `switch` ja releen tulotila arvoon `detached`. Tarkemmat asennusohjeet ovat [4.1.4:n kohdalla](#shelly-mqtt-414).
+
+Skripti käyttää suoraa viitettä `Array.isArray`-metodiin ja vanhojen aikataulujen varttipyöristyksessä `Math.round`-metodia. Adler-32-laskenta tekee jakojäännökset vasta kunkin enintään 1 024 tavun lohkon lopussa. Se tarkistaa samalla ASCII-merkit, jolloin jo tarkistettua tekstiä ei tarvitse käydä uudelleen läpi. RegExp-tukea ei tarvita.
+
+### Vertailu versioon 4.1.4
+
+| Mittaus tiivistetyllä skriptillä | 4.1.4 | 4.1.5 |
+|---|---:|---:|
+| Tiedoston koko tavuina | 28 675 | 28 664 |
+| Tulkin muistiyksiköt kahden kanavan aikataulun aktivoinnin ja uudelleenkytkennän jälkeen | 2 187 | 2 176 |
+| Suurin käsittelyvaiheiden välissä havaittu muistiyksikkömäärä 1 024 tapahtuman latauksessa | 4 453 | 4 442 |
+| 1 024 tapahtuman aikataulun käsittely | 521,8 ms | 402,4 ms |
+| Kahden releen samanaikaisen siirtymän käsittely | 51,6 ms | 24,6 ms |
+
+Vertailu tehtiin Espruino 2v28:n Linux-tulkilla simuloiduilla Shelly-rajapinnoilla. Ajat ovat yhdeksän vuorottelevan ajon mediaaneja ja sisältävät testikehyksen työn. Muisti mitattiin kolmesti `process.memory().usage`-arvosta. Mukana on myös testikehys. Latauksen aikana muisti luettiin käsittelijöiden jälkeen, joten käsittelijän sisäinen huippu voi olla suurempi. Käytä laitteella `Script.GetStatus`-arvoja todellisen muistinkulutuksen ja kuormituksen tarkistamiseen. Mittaukset eivät kuvaa releen fyysistä vasteaikaa.
+
+Luo tiivistetty tiedosto ja aja simulaatiot projektin juuresta. Valinta `--optimized` sisältää myös 4.1.4:n testit. Valinta `--priority` ajaa 4.1.4:n erikseen.
+
+```bash
+src=daily/porssari-shelly-v1-4.1.5.js
+{ head -n 5 "$src"; tail -n +6 "$src" | terser --mangle 'toplevel,reserved=[active]' --format max_line_len=256; } > daily/porssari-shelly-v1-4.1.5.min.js
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --optimized
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --optimized --min
+```
+
+## Shelly MQTT 4.1.4
+
+[Lähdekoodi](daily/porssari-shelly-v1-4.1.4.js) · [Tiivistetty laiteversio](daily/porssari-shelly-v1-4.1.4.min.js) · [Simulaatiot](daily/porssari-shelly-v1.test.mjs)
+
+Gen2–4, firmware 1.7.x tai uudempi. Päivitä samaan skriptipaikkaan ja säilytä laitteen omat asetukset. Versio lukee 4.1.3:n aikataulun ja kirjanpidon myös ilman verkkoa. MQTT-viestit, aiheet ja HTTPS-heartbeat säilyvät 4.1.3:n mukaisina. Pidä laitekohtaiset tunnukset poissa julkisesta lähdekoodista.
+
+**Ulkoinen kytkin on etusijalla.** Valitse [tulon tyypiksi `switch`](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Input/) ja [releen tulotilaksi `detached`](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Switch/). Tarkista tulon mahdollinen käänteinen logiikka. Tilattomalla painikkeella ei ole pysyvää aktiivista tilaa.
+
+- Aktiivinen `input:N` pitää `switch:N`-lähdön päällä. Skripti tarkistaa tulon jo tunnistaessaan releen käynnistyksessä. Tulon ohjaus voi edetä, vaikka työjono odottaa toisen releen tai MQTT-asetuksen vastausta. Enintään kolme tulon ohjauskutsua voi odottaa vahvistusta kerralla.
+- Tulon vapautuessa käytetään voimassa olevaa pakko-ohjausta, ajantasaista aikataulua tai varatilaa. Jos mitään niistä ei ole, palautetaan ennen pakotusta havaittu tila. Tämä aiempi tila säilyy vain RAM-muistissa. Tulon peittämä kertakäsky merkitään käsitellyksi.
+- Jo lähetettyä relekutsua ei voi peruuttaa. Skripti tarkistaa lähdön tilamuutoksista ja sekunnin välein ja korjaa havaitsemansa OFF-tilan, jos tulo on edelleen aktiivinen. Ohjaus edellyttää toimivaa skriptiä ja relettä. Vasteaika on mitattava laitteella.
+- MQTT-yhteyden tapahtumakäsittelijät palauttavat tilaukset myös lyhyen katkon jälkeen. Jos aikataulu puuttuu, sen tilaus uusitaan. Samaan aikaan päättyvien pakotusten kirjanpito tallennetaan yhdellä kirjoituksella, kun lähtöjä ei tarvitse muuttaa.
+
+Luo tiivistetty versio ja aja testit projektin juuressa. `--priority` valitsee 4.1.4:n ja sisältää myös 4.1.3:n yhteiset testit.
+
+```bash
+src=daily/porssari-shelly-v1-4.1.4.js
+{ head -n 5 "$src"; tail -n +6 "$src" | terser --mangle 'toplevel,reserved=[active]' --format max_line_len=256; } > daily/porssari-shelly-v1-4.1.4.min.js
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --priority
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --priority --min
+```
+
+Simulaatio käyttää virtuaalikelloa. Tarkista [Shellyn muokatulla Espruino-tulkilla](https://shelly-api-docs.shelly.cloud/gen2/Scripts/Overview/) todellinen vaste sekä [Script.GetStatus](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Script/)-arvot `mem_peak`, `mem_free`, `cpu` ja `errors` käynnistyksessä, aikataulun vaihtuessa ja yhteyskatkossa.
+
 ## Shelly MQTT 4.1.3
 
 [Ohjausskripti](daily/porssari-shelly-v1-4.1.3.js) ja [tiivistetty laiteversio](daily/porssari-shelly-v1-4.1.3.min.js) käyttävät laitekohtaista metatietoa. **Palvelimen on tuettava uusia aiheita ennen käyttöönottoa.** Päivitä samaan skriptipaikkaan. 4.1.3 palauttaa vanhan 4.1.2-aikataulun myös ilman verkkoa. Ensimmäisen erillisen aikataulun version pitää ylittää vanha aktiivinen versio ja mahdollinen odottava versio. Vanhan yhdistetyn aiheen uusia viestejä ei tilata.
