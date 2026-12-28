@@ -45,7 +45,9 @@ function combine(path) {
 }
 
 async function build() {
-  const path = __dirname + "/porssari-shelly-v1-4.1.6";
+  const version = process.argv[2] ?? "4.1.6";
+  if (!["4.1.6", "4.1.7"].includes(version)) throw Error("Unsupported Shelly version");
+  const path = __dirname + "/porssari-shelly-v1-" + version;
   const source = readFileSync(path + ".js", "utf8");
   // The server fills the device-specific settings in the first five lines.
   const header = source.split("\n").slice(0, 5).join("\n") + "\n";

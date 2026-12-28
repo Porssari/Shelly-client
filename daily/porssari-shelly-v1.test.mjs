@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const baseline = Deno.args.includes("--baseline");
-const ntp = Deno.args.includes("--ntp");
+const peak = Deno.args.includes("--peak");
+const ntp = peak || Deno.args.includes("--ntp");
 const optimized = ntp || Deno.args.includes("--optimized");
 const priority = optimized || Deno.args.includes("--priority");
 const split = priority || Deno.args.includes("--split");
-const version = ntp ? "4.1.6" : optimized ? "4.1.5" : priority ? "4.1.4"
+const version = peak ? "4.1.7" : ntp ? "4.1.6" : optimized ? "4.1.5" : priority ? "4.1.4"
   : split ? "4.1.3" : baseline ? "4.1.1" : "4.1.2";
 const suffix = Deno.args.includes("--min") ? ".min.js" : ".js";
 function loadScript(v) {
@@ -267,6 +268,14 @@ function environment(storage = new Map(), initial = {}, sourceVersion = version)
     assert.ok(data.length <= 384);
     return data.length;
   };
+  if (peak) {
+    const json = runInContext("JSON", context);
+    const parse = json.parse;
+    json.parse = raw => {
+      e.maxParsed = Math.max(e.maxParsed || 0, raw.length);
+      return parse(raw);
+    };
+  }
   runInContext(sourceVersion === version ? script : loadScript(sourceVersion), context);
   e.drain();
   return e;
@@ -2205,6 +2214,72 @@ if (!baseline) {
   const rows = [[0, 0, null, null]];
   const dense = { ...densePlan(127), v: 2, settings: split ? undefined : 9, channels: split ? [[0, 0, null]] : rows };
   const retained = split ? [[metaTopic, meta({ channels: rows })], [scheduleTopic, dense]] : [[topic, dense]];
+
+  if (peak) {
+    Deno.test("large compact schedules parse only their header and other JSON forms remain readable", () => {
+      const wire = JSON.stringify(dense);
+      const short = JSON.stringify({ ...dense, count: 1, data: "hAcB" }).padEnd(4096, " ");
+      for (const raw of [
+        wire, short, wire.replace('"data":', '"data" : '),
+        wire.replace("==", "\\u003d="),
+        wire.replace('"data":', '"extra":{"data":"AA=="},"data":'),
+      ]) {
+        const e = setup();
+        e.receive(metaTopic, meta({ channels: rows }));
+        e.maxParsed = 0;
+        e.receive(scheduleTopic, raw);
+        assert.equal(e.maxParsed, raw === wire ? raw.length - dense.data.length : raw.length);
+        assert.equal(ask(e, dense).activation, "activated");
+        const boot = environment(e.storage, { config: e.config, clock: base + 1300, mqtt: false, httpOffline: true });
+        boot.tick();
+        assert.deepEqual(boot.writes, [{ id: 0, on: true }]);
+      }
+    });
+
+    Deno.test("later Base64 pages reject bad characters and noncanonical padding before writing", () => {
+      const e = setup();
+      e.receive(metaTopic, meta({ channels: rows }));
+      const data = dense.data;
+      const badPadding = data.slice(0, -3) + "B==";
+      assert.equal(atob(badPadding), atob(data));
+      for (const invalid of [data.slice(0, 700) + "!" + data.slice(701), badPadding, data.slice(1), data + "AAAA"]) {
+        e.receive(scheduleTopic, { ...dense, data: invalid });
+        assert.equal(e.chunkWrites, 0);
+        assert.ok(e.subscriptions.has(scheduleTopic));
+      }
+      e.receive(scheduleTopic, dense);
+      assert.equal(ask(e, dense).activation, "activated");
+    });
+
+    Deno.test("short or corrupt flash readback leaves the previous schedule active", () => {
+      for (const damage of [s => s.slice(0, -1), s => "!" + s.slice(1)]) {
+        const e = setup();
+        for (const [t, message] of retained) e.receive(t, message);
+        e.receive(metaTopic, meta({ channels: rows, rev: 406, schedule_rev: 128 }));
+        const get = e.storage.get.bind(e.storage);
+        e.storage.get = key => key === "b0p1" ? damage(get(key)) : get(key);
+        e.receive(scheduleTopic, { ...dense, rev: 128 });
+        assert.ok(e.storage.has("b0p1"));
+        assert.ok(!e.storage.has("m0"));
+        assert.equal(ask(e, dense).activation, "activated");
+      }
+    });
+
+    Deno.test("4.1.6 offline upgrade replays the final page without rewriting the bank", () => {
+      const old = environment(new Map(), {}, "4.1.6");
+      old.tick();
+      old.tick();
+      for (const [t, message] of retained) old.receive(t, message);
+      const boot = environment(old.storage, {
+        config: old.config, clock: base + 1023 * 900 + 400, mqtt: false, httpOffline: true,
+      });
+      boot.tick();
+      boot.clock = base + 1024 * 900 - 400;
+      boot.tick();
+      assert.deepEqual(boot.writes, [{ id: 0, on: true }, { id: 0, on: false }]);
+      assert.equal(boot.chunkWrites, 0);
+    });
+  }
 
   if (priority) Deno.test("physical input interrupts validation of a 1024-event schedule", () => {
     const e = setup();

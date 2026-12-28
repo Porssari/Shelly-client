@@ -2,6 +2,69 @@
 
 Tämän kansion skriptit on tarkoitettu kehitykseen ja testaukseen. [Julkaistun version käyttöohje](../README.md) on projektin etusivulla. Suorita alla olevat komennot projektin juuresta.
 
+## Shelly MQTT 4.1.7
+
+[Lähdekoodi](porssari-shelly-v1-4.1.7.js) · [Tiivistetty laiteversio](porssari-shelly-v1-4.1.7.min.js) · [Koonti](build_shelly_416.cjs) · [Simulaatiot](porssari-shelly-v1.test.mjs)
+
+Päivitä tiivistetty laiteversio samaan skriptipaikkaan ja säilytä laitekohtaiset asetukset. Versio osaa käyttää 4.1.6:n tallentamaa aikataulua ilman verkkoyhteyttä. MQTT-viestit, HTTPS-heartbeat ja flash-muoto säilyvät. Työjono, fyysisen tulon etusija ja [4.1.6:n kellokorjaus](#shelly-mqtt-416) ovat edelleen käytössä.
+
+### Muistihuipun pienentäminen
+
+- **A. Väliaikaisten tietojen vapautus.** Skripti vapauttaa jäsennetyn `data`-kentän ja tallennettavan tietueen väliversion aikaisemmin. Yhdelle 384 tavun sivulle mahtuvasta aikataulusta voidaan poistaa lohkojen osoitteet ja tarkistussummat muistista, kun tallennus on varmistettu.
+- **B. Suuren viestin käsittely.** Koko MQTT-viesti saapuu edelleen kerralla. Jos yli 1 024 tavun viestissä yksiselitteinen `"data":"…"` vie yli puolet viestistä, skripti antaa JSON-jäsentimelle otsakkeen, jossa data on tyhjä. Se tarkistaa tapahtumat alkuperäisestä viestistä 512 Base64-merkin sivuina. Myös flashista takaisin luettujen lohkojen pituus ja sisältö tarkistetaan alkuperäistä viestiä vasten. Jos kenttää ei voi erottaa varmasti, skripti jäsentää koko viestin.
+
+Shellyn pinoraja ylittyi kehitysversion laitetesteissä sekä vastaanotossa että flashista palautettaessa. Lopullisessa versiossa ajastin käsittelee työjonon suoraan, aikataulun tarkistus käy läpi enintään 32 tapahtumaa kerrallaan ja sivun lataus tarkistaa flash-lohkot samassa funktiossa. Sivun irrotus ja Base64-purku tehdään erikseen.
+
+[MQTT](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html) jättää viestin muodon sovellukselle. Pörssärin `codec: 1` käyttää Base64:ää, jotta aikavälien ja releiden bittimaskien binääridata sopii [JSON-merkkijonoon](https://www.rfc-editor.org/rfc/rfc8259.html#section-7) ja läpäisee flash-tietueen ASCII-tarkistuksen. Enimmäiskokoinen 2 560 tavun tapahtumadata vie 3 416 Base64-merkkiä. `atob` purkaa sivun ja `btoa` varmistaa, että se vastaa alkuperäistä koodausta myös viimeisen merkin täytebittien osalta. Binääriseen siirtoon vaihtaminen edellyttäisi yhteistä muutosta palvelimella ja laitteella.
+
+### Vertailu versioon 4.1.6
+
+| Kahden kanavan testi Gen3-laitteella | 4.1.6 | 4.1.7 | Muutos |
+|---|---:|---:|---:|
+| `mem_peak`, 96 tapahtumaa | 10 304 B | 9 632 B | −6,5 % |
+| `mem_used` aktivoinnin jälkeen | 7 336 B | 7 182 B | −2,1 % |
+| `mem_peak`, vaihto 1 024 tapahtumaan | 19 334 B | 17 598 B | −9,0 % |
+| `mem_used` vaihdon jälkeen | 7 602 B | 7 546 B | −0,7 % |
+| Viestin vastaanotto, 96 tapahtumaa | 269 ms | 275 ms | +2,0 % |
+| Koko aktivointi, 96 tapahtumaa | 5,81 s | 5,88 s | +1,2 % |
+| Viestin vastaanotto, 1 024 tapahtumaa | 1 290 ms | 669 ms | −48,2 % |
+| Koko aktivointi, 1 024 tapahtumaa | 38,42 s | 37,40 s | −2,7 % |
+
+Ajot tehtiin Shellyn omalla tulkilla laiteohjelmistolla 2.2.2. Kummallekin versiolle tehtiin yksi vertailuajo samalla testikehyksellä. Ensin aktivoitiin 96 tapahtumaa ja sitten 1 024 tapahtumaa. Viestien koot olivat 611 ja 3 645 tavua. Kello, tulot, releet, verkko ja tallennus simuloitiin. Tallennus palautti viimeksi kirjoitetun lohkon tarkistettavaksi. `Script.GetStatus`-lukemat sisältävät testikehyksen. Kertynyt huippu sisältää myös viestin muodostamisen, jossa 4.1.7 saavutti jo 17 598 tavua. Eri testikehysten lukemia ei voi verrata suoraan.
+
+Vastaanottoaika kattaa viestinkäsittelijän suorituksen. Aktivointi alkaa samasta hetkestä ja päättyy, kun uusi aikataulu on käytössä ja tilaus puretaan. Se sisältää työjonon odotusajat ja kaikki tarkistukset. Aika ei mittaa fyysisen releen vastetta.
+
+Erillisessä kahden siirtymän kokeessa kymmenen ylläpitokierroksen yhteisaika laski 1 022 millisekunnista 997 millisekuntiin. Muistihuippu oli lähes sama, 11 550 ja 11 564 tavua. Kummallakin versiolla kuuden sekunnin kellokorjaus säilytti molemmat releet päällä ilman ylimääräisiä relekutsuja tai kirjoituksia. Kun aikataulu sammutti releet, aktiivinen tulo piti oman releensä päällä vapautukseen asti. Erillisessä verkkoyhteydettömän käynnistyksen kokeessa 4.1.7 palautti kahdesta simuloidusta flash-lohkosta 400 tapahtuman aikataulun ja luki ensimmäisen siirtymän oikein.
+
+### Simulaatio ja Espruino
+
+Deno-simulaatiossa 4.1.7 läpäisi 62 testiä ja 4.1.6 läpäisi 58 testiä sekä lähde- että laiteversiona. Yhden kanavan 1 024 tapahtuman viestissä JSON-jäsentimen syöte pieneni 3 634 tavusta 218 tavuun. Molemmat kirjoittivat neljä aikataululohkoa. Latauksen mediaani oli 31 ajolla 2,26 ms ja 2,21 ms. Simulaatiossa mitattu jäsentimen syötteen koko ei kuvaa koko skriptin muistia.
+
+| Tiivistetty versio | 4.1.6 | 4.1.7 |
+|---|---:|---:|
+| Laiteversion tiedostokoko | 29 076 B | 29 808 B |
+| Linux-tulkin muistiyksiköt aktivoinnin ja uudelleenkytkennän jälkeen | 1 784 | 1 799 |
+| Suurin käsittelyvaiheiden välissä havaittu muistiyksikkömäärä latauksessa | 4 060 | 4 117 |
+| Käynnistys ja rekisteröinti | 38,51 ms | 44,54 ms |
+| Aikataulun aktivointi ja uudelleenkytkentä | 40,18 ms | 45,49 ms |
+| Ylläpitokierros ilman siirtymää | 1,31 ms | 1,43 ms |
+| Kahden releen samanaikainen siirtymä | 28,12 ms | 27,79 ms |
+| Ulkoinen kytkin ja aikataulun poiskytkentä | 17,66 ms | 17,37 ms |
+| 1 024 tapahtuman lataus | 395,42 ms | 386,11 ms |
+| Jäljellä olevien siirtymien käsittely | 479,17 ms | 443,95 ms |
+
+Espruino 2v28:n Linux-tulkilla ajat ovat 31 vertailuparin mediaaneja testikehyksineen. Ajojärjestystä vaihdeltiin. Ajat vaihtelivat paljon. Suuren aikataulun lataus oli nopeampi 16 parissa 31:stä, joten johdonmukaista nopeusetua ei havaittu. Käynnistyksen mediaani kasvoi. `process.memory().usage` mitattiin kolmesti. Linux-tulkin muistiyksiköitä kului hieman enemmän. Käsittelijöiden välillä otettu näyte ei tavoita jäsennyksen sisäistä huippua. Molempien versioiden lähde- ja laitetiedostot läpäisivät yhdeksän Espruino-skenaariota sekä kellotestit 1, 6, 15 ja 16 sekunnin korjauksille.
+
+### Koonti ja testit
+
+Käytä Node.js-asennusta, jossa ovat `@babel/core` ja `terser`. Yhteinen koontiskripti tuottaa ilman argumenttia edelleen 4.1.6:n. Valinta `--peak` sisältää myös 4.1.6:n `--ntp`-testit. Pidä laitekohtaiset tunnukset poissa lähdekoodista.
+
+```bash
+node daily/build_shelly_416.cjs 4.1.7
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --peak
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --peak --min
+```
+
 ## Shelly MQTT 4.1.6
 
 [Lähdekoodi](porssari-shelly-v1-4.1.6.js) · [Tiivistetty laiteversio](porssari-shelly-v1-4.1.6.min.js) · [Koonti](build_shelly_416.cjs) · [Simulaatiot](porssari-shelly-v1.test.mjs)
