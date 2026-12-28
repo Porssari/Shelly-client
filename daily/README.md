@@ -2,6 +2,57 @@
 
 Tämän kansion skriptit on tarkoitettu kehitykseen ja testaukseen. [Julkaistun version käyttöohje](../README.md) on projektin etusivulla. Suorita alla olevat komennot projektin juuresta.
 
+## Shelly MQTT 4.1.6
+
+[Lähdekoodi](porssari-shelly-v1-4.1.6.js) · [Tiivistetty laiteversio](porssari-shelly-v1-4.1.6.min.js) · [Koonti](build_shelly_416.cjs) · [Simulaatiot](porssari-shelly-v1.test.mjs)
+
+Päivitä tiivistetty laiteversio samaan skriptipaikkaan ja säilytä laitekohtaiset asetukset. Versio lukee 4.1.5:n tallennetun aikataulun myös ilman verkkoyhteyttä. MQTT-viestit, HTTPS-heartbeat ja flash-tallennusmuoto säilyvät ennallaan. Aktiivinen `switch`-tulo pakottaa samannumeroisen releen päälle. Aseta releen tulotilaksi `detached`. Katso [asennusohjeet](#shelly-mqtt-414).
+
+**Kellon korjaus** voi siirtää aikaa enintään 15 sekuntia taaksepäin ilman varatilaan siirtymistä. Työjono käyttää viimeistä hyväksyttyä aikaa, kunnes kello saavuttaa sen. Raja lasketaan samasta ajasta myös peräkkäisille korjauksille. Jo tehtyjä ohjauksia ei toisteta. Tuntikohtainen varatila säilyttää voimassa olevat relekohtaiset tilat tuntirajan yli. Puuttuva tai virheellinen aika ja yli 15 sekunnin poikkeama taaksepäin käynnistävät varatilan. Ulkoisella kytkimellä on etusija myös kellovirheen aikana.
+
+**Muistia säästyy** yhdistämällä harvoin kutsuttavia apufunktioita koontivaiheessa. Laiteversion ylätason funktioiden määrä laski 83:sta 24:ään. Skripti vapauttaa käynnistyksessä käytetyt funktiot, säilyttää kanavan tiedot ja jonotetun työn samalla rivillä sekä lukee aikataulua enintään 384 tavun lohkoissa. Kun ohjaustöitä ei eräänny, skripti ohittaa turhan aikataulun käsittelyn ja tarkistaa edelleen fyysiset tulot.
+
+### Mittaukset Shellyllä
+
+| Kahden kanavan testi | 4.1.5 | 4.1.6 | Vähennys |
+|---|---:|---:|---:|
+| `mem_used` kahden siirtymän jälkeen | 10 920 B | 5 754 B | 47,3 % |
+| `mem_peak` samassa ajossa | 16 506 B | 11 648 B | 29,4 % |
+| `mem_used` 96 siirtymän aikataulun alussa | 11 228 B | 6 160 B | 45,1 % |
+| `mem_peak` samassa ajossa | 17 346 B | 12 460 B | 28,2 % |
+| 10 ylläpitokierrosta, 96 siirtymän aikataulu | 1 510 ms | 1 015 ms | 32,8 % |
+
+Ajot tehtiin Gen3-testilaitteen väliaikaisessa skriptipaikassa laiteohjelmistolla 2.2.2. Skripti suoritettiin laitteen tulkissa. Kello, tulot, releet, tallennus ja verkkorajapinnat simuloitiin. Taulukossa ovat `Script.GetStatus`-lukemat testikehyksineen. Jatkuva kulutus oli sama 2 ja 5 sekuntia testivaiheiden päättymisestä. Pidemmässä aikataulussa oli vielä 94 siirtymää jäljellä.
+
+Tyhjä testikehys käytti 672 tavua. Vähentämällä sen jatkuvasta kulutuksesta saadaan kahden siirtymän testissä arviot 10 248 ja 5 082 tavua (−50,4 %) ja 96 siirtymän testissä 10 556 ja 5 488 tavua (−48,0 %). Huipusta ei ole vähennetty testikehystä. Todellinen kulutus riippuu muun muassa kanavista ja aikataulusta.
+
+Molemmissa testeissä kellon siirto 02.43.39 → 02.43.33 aiheutti 4.1.5:llä kaksi ylimääräistä relekutsua ja neljä kirjoitusta simuloituun tallennukseen. Versio 4.1.6 säilytti molemmat releet päällä ilman kutsuja tai kirjoituksia. Klo 02.45 aktiivinen tulo piti oman releensä päällä vapautukseen asti.
+
+### Espruino ja simulaatiot
+
+| Tiivistetty skripti, Espruino 2v28 Linux | 4.1.5 | 4.1.6 |
+|---|---:|---:|
+| Tiedoston koko | 28 664 B | 29 076 B |
+| Tulkin muistiyksiköt aktivoinnin ja uudelleenkytkennän jälkeen | 2 176 | 1 784 |
+| Suurin käsittelyvaiheiden välissä mitattu muistiyksikkömäärä 1 024 tapahtuman latauksessa | 4 442 | 4 060 |
+| Käynnistys ja rekisteröinti | 27,45 ms | 27,20 ms |
+| Aikataulun aktivointi ja uudelleenkytkentä | 28,17 ms | 27,26 ms |
+| Ylläpitokierros ilman siirtymää | 1,08 ms | 0,87 ms |
+| Kahden releen samanaikainen siirtymä | 19,24 ms | 18,36 ms |
+| Ulkoinen kytkin ja aikataulun poiskytkentä | 11,38 ms | 11,27 ms |
+| 1 024 tapahtuman lataus | 300,91 ms | 248,08 ms |
+| Jäljellä olevien siirtymien käsittely | 341,04 ms | 299,46 ms |
+
+Ajat ovat 13 vuorottelevan ajon mediaaneja testikehyksineen. Muisti mitattiin kolmesti `process.memory().usage`-arvosta. Linux-tulkin muistiyksiköt ja laitteen tavut eivät ole suoraan vertailukelpoisia. Molempien versioiden lähde- ja laitetiedostot läpäisivät yhdeksän yhteistä Espruino-testiä. Erillisissä kellotesteissä 4.1.6 säilytti ohjauksen 1, 6 ja 15 sekunnin korjauksissa ja siirtyi varatilaan 16 sekunnin kohdalla.
+
+Koonti käyttää Node.js:ää sekä paketteja `@babel/core` (testattu 7.20.12) ja `terser` (5.46.1). Käytä Node-asennusta, jossa molemmat paketit ovat käytettävissä. Koonti jättää viisi ensimmäistä asetusriviä ennalleen. Pidä laitekohtaiset tunnukset poissa lähdekoodista. Deno-valinta `--ntp` ajaa 4.1.6:n 58 testiä. Aja 4.1.5:n 51 vertailutestiä vaihtamalla valinnaksi `--optimized`.
+
+```bash
+node daily/build_shelly_416.cjs
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --ntp
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --ntp --min
+```
+
 ## Shelly MQTT 4.1.5
 
 [Lähdekoodi](porssari-shelly-v1-4.1.5.js) · [Tiivistetty laiteversio](porssari-shelly-v1-4.1.5.min.js) · [Simulaatiot](porssari-shelly-v1.test.mjs)

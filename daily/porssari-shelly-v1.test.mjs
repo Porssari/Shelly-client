@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const baseline = Deno.args.includes("--baseline");
-const optimized = Deno.args.includes("--optimized");
+const ntp = Deno.args.includes("--ntp");
+const optimized = ntp || Deno.args.includes("--optimized");
 const priority = optimized || Deno.args.includes("--priority");
 const split = priority || Deno.args.includes("--split");
-const version = optimized ? "4.1.5" : priority ? "4.1.4" : split ? "4.1.3" : baseline ? "4.1.1" : "4.1.2";
+const version = ntp ? "4.1.6" : optimized ? "4.1.5" : priority ? "4.1.4"
+  : split ? "4.1.3" : baseline ? "4.1.1" : "4.1.2";
 const suffix = Deno.args.includes("--min") ? ".min.js" : ".js";
 function loadScript(v) {
   return readFileSync(new URL(`./porssari-shelly-v1-${v}${suffix}`, import.meta.url), "utf8")
@@ -73,6 +75,7 @@ function environment(storage = new Map(), initial = {}, sourceVersion = version)
     chunkReads: 0,
     chunkWrites: 0,
     journalWrites: 0,
+    storageWrites: 0,
     maxEncoded: 0,
     maxDecoded: 0,
     reboots: 0,
@@ -159,6 +162,7 @@ function environment(storage = new Map(), initial = {}, sourceVersion = version)
           assert.ok(value.length <= 1024);
           if (/^b[01]p/.test(key)) e.chunkWrites++;
           if (key === "journal") e.journalWrites++;
+          e.storageWrites++;
           storage.set(key, value);
           assert.ok(storage.size <= 12);
         },
@@ -1808,6 +1812,127 @@ Deno.test("a held input takes priority over recovery fallback after storage dama
     boot.tick();
     assert.equal(ask(boot, schedule({ ...ids, rev: max })).activation, "activated");
     assert.ok(switchIds.every(id => boot.physical[id]));
+  });
+}
+
+if (ntp) {
+  Deno.test("an interrupted bank reuse invalidates the old manifest but keeps the active schedule", () => {
+    const e = setup();
+    for (let i = 0; i < 3; i++) {
+      e.receive(metaTopic, meta({ rev: 405 + i, schedule_rev: 127 + i }));
+      if (i === 2) e.failKey = "b1p0";
+      const before = e.storageWrites;
+      e.receive(scheduleTopic, schedule({ rev: 127 + i }));
+      if (!i) assert.equal(e.storageWrites - before, 4);
+    }
+    assert.equal(e.storage.get("m1"), "");
+    assert.equal(ask(e, schedule({ rev: 128 })).activation, "activated");
+    const boot = environment(e.storage, { config: e.config, clock: base + 900, mqtt: false });
+    boot.tick();
+    assert.deepEqual(boot.physical, [true, true]);
+  });
+
+  Deno.test("NTP across an hourly fallback boundary preserves the mask even after storage damage", () => {
+    for (const damaged of [false, true]) {
+      let e = setup();
+      e.receive(metaTopic, meta());
+      e.receive(scheduleTopic, schedule({ until: base + 3600,
+        failsafe: { mode: "hours", state: 0, tz: "Europe/Helsinki", hours: [2 ** 12, 2 ** 13] },
+      }));
+      if (damaged) {
+        e.storage.set("journal", "bad");
+        e = environment(e.storage, { config: e.config, mqtt: false, httpOffline: true });
+      }
+      e.clock = base + 3600;
+      e.localTime = "12:00";
+      e.tick();
+      assert.deepEqual(e.physical, [true, false]);
+      const before = e.storageWrites;
+      const calls = e.writes.length;
+      e.clock -= 6;
+      e.localTime = "11:59";
+      e.tick();
+      e.input(0, true);
+      e.input(0, false);
+      assert.deepEqual(e.physical, [true, false]);
+      e.clock += 6;
+      e.localTime = "12:00";
+      e.tick();
+      assert.equal(e.writes.length, calls);
+      assert.equal(e.storageWrites, before);
+      e.clock += 3600;
+      e.localTime = "13:00";
+      e.tick();
+      assert.deepEqual(e.physical, [false, true]);
+    }
+  });
+
+  for (const seconds of [1, 6, 15]) {
+    Deno.test(`NTP rollback of ${seconds}s preserves ON without replay or flash writes until 02:45`, () => {
+      const start = Date.parse("2027-01-15T02:15:00+02:00") / 1000;
+      const e = setup({ clock: start });
+      e.receive(metaTopic, meta({ base: start }));
+      const p = schedule({ base: start, until: start + 7200 });
+      e.receive(scheduleTopic, p);
+      e.clock = start + 900;
+      e.tick();
+      assert.deepEqual(e.physical, [true, true]);
+      // Reproduce 02:43:39 -> 02:43:33. The other cases cross the 02:30 ON transition.
+      const last = seconds === 6 ? Date.parse("2027-01-15T02:43:39+02:00") / 1000 : e.clock;
+      e.clock = last;
+      e.tick();
+      const before = e.storageWrites;
+      for (e.clock = last - seconds; e.clock <= last; e.clock++) {
+        e.tick();
+        assert.deepEqual(e.physical, [true, true]);
+        if (e.clock === last - seconds) assert.equal(ask(e, p).activation, "activated");
+      }
+      e.clock = start + 1799;
+      e.tick();
+      assert.equal(e.writes.length, 2);
+      assert.equal(e.storageWrites, before);
+      e.clock++;
+      e.tick();
+      assert.deepEqual(e.physical, [false, false]);
+      assert.equal(e.writes.length, 4);
+    });
+  }
+
+  Deno.test("16 seconds behind the last valid time or a missing clock still activates fallback", () => {
+    for (const invalid of [base + 900 - 16, null]) {
+      const e = setup();
+      e.receive(metaTopic, meta());
+      e.receive(scheduleTopic, schedule());
+      e.clock = base + 900;
+      e.tick();
+      e.clock -= 15;
+      e.tick();
+      assert.deepEqual(e.physical, [true, true]);
+      e.clock = invalid;
+      e.tick();
+      assert.deepEqual(e.physical, [false, false]);
+      assert.equal(ask(e).activation, "clock_unknown");
+    }
+  });
+
+  Deno.test("physical override and release respect the 4.1.5 offline schedule during NTP correction", () => {
+    const old = environment(new Map(), {}, "4.1.5");
+    old.tick();
+    old.tick();
+    old.receive(metaTopic, meta());
+    old.receive(scheduleTopic, schedule());
+    const e = environment(old.storage, {
+      config: old.config, clock: base + 900, mqtt: false, httpOffline: true,
+    });
+    e.tick();
+    assert.deepEqual(e.physical, [true, true]);
+    e.clock -= 6;
+    e.input(0, true);
+    e.manual(0, false);
+    assert.equal(e.physical[0], true);
+    e.input(0, false);
+    assert.deepEqual(e.physical, [true, true]);
+    assert.equal(e.chunkWrites, 0);
   });
 }
 
