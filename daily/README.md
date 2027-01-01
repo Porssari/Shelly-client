@@ -2,6 +2,57 @@
 
 Tämän kansion skriptit on tarkoitettu kehitykseen ja testaukseen. [Julkaistun version käyttöohje](../README.md) on projektin etusivulla. Suorita alla olevat komennot projektin juuresta.
 
+## Shelly MQTT 3.0-rc1
+
+[Lähdekoodi](porssari-shelly-v1-3.0-rc1.js) · [Tiivistetty laiteversio](porssari-shelly-v1-3.0-rc1.min.js) · [Koonti](build_shelly_416.cjs) · [Simulaatiot](porssari-shelly-v1.test.mjs)
+
+3.0-rc1 on version 2.0 seuraajan ensimmäinen julkaisuehdokas. Skripti ilmoittaa REST-heartbeatissa version `3.0-rc1`. Tiedostonimen `v1` tarkoittaa MQTT-protokollan versiota.
+
+Käytä jakelussa valmista `.min.js`-tiedostoa. Täytä laitekohtaiset asetukset vasta koonnin jälkeen ja säilytä sama skriptipaikka päivityksessä. MQTT-, HTTPS- ja flash-muodot säilyvät. Aiemman aikataulun voi palauttaa ilman verkkoa. Fyysinen tulo ohittaa muut ohjaukset, ja enintään 15 sekunnin kellokorjaus säilyttää viimeisen hyväksytyn ajan.
+
+### Mistä muistisäästö syntyy
+
+- Yhden sivun aikataulussa skripti vapauttaa jo luetun alkuosan, kun se on saavuttanut nykyhetken ja lukenut vähintään 96 tavua. Seuraava siirtymä on jo purettu. Usean sivun aikatauluissa flash-lukujen kohdat säilyvät ennallaan.
+- Sisäinen kanavarivi lyheni seitsemästä viiteen kenttään. Vanhat aikataulut saavat lisäksi kentän kertakomennon päättymisajalle. Aikataulu ja pysyvän varatilan muistissa oleva kopio jakavat samat tarkistetut tiedot.
+- Vastaanotin ohittaa jo jonossa olevan aikatauluversion ennen JSON-jäsennystä. Käynnistyksessä ensimmäisen tallenteen merkkijono vapautuu ennen seuraavan lukemista.
+- Koonti ryhmittelee 36 apufunktiota neljään ryhmään. Ylätason nimettyjen funktioiden määrä laski 23:sta 19:ään ja niiden parametrien määrä 54:stä 40:een. Tiedostokoko pieneni 29 808 tavusta 29 234 tavuun. Pelkkä Terser-ajo ohittaa ryhmittelyn.
+
+### Mittaukset Gen3-testilaitteella
+
+Laitemittaukset tehtiin ennen uudelleennimeämistä. Julkaisuehdokkaan koodissa muuttui mittausten jälkeen vain versionumero.
+
+| Mittaus | 4.1.7 | 3.0-rc1 | Muutos |
+|---|---:|---:|---:|
+| Yksi kanava, 67 tapahtumaa, `mem_used` | 5 516 B | 4 774 B | −13,5 % |
+| Saman ajon `mem_peak` | 10 136 B | 9 660 B | −4,7 % |
+| Kaksi kanavaa, 96 tapahtumaa, `mem_used` | 7 182 B | 6 622 B | −7,8 % |
+| Saman ajon `mem_peak` | 9 632 B | 9 128 B | −5,2 % |
+| Vaihto 1 024 tapahtumaan, `mem_used` | 7 546 B | 6 944 B | −8,0 % |
+| Vaihdon jälkeen kertynyt `mem_peak` | 17 598 B | 17 038 B | −3,2 % |
+| Vastaanotto, 96 tapahtumaa | 275 ms | 288 ms | +4,8 % |
+| Aktivointi, 96 tapahtumaa | 5,86 s | 5,93 s | +1,2 % |
+| Vastaanotto, 1 024 tapahtumaa | 670 ms | 679 ms | +1,4 % |
+| Aktivointi, 1 024 tapahtumaa | 37,33 s | 37,09 s | −0,7 % |
+| 10 ylläpitokierrosta ilman siirtymää | 997 ms | 1 036 ms | +3,9 % |
+
+Shellyn oma tulkki suoritti kummankin koonnin laiteohjelmistolla 2.2.2. Verkko, kello, tulot, releet ja tallennus simuloitiin. Yhden kanavan testissä palautettiin 201 tavun aikataulu 44. siirtymän kohdalla. Muistissa ollut sivu lyheni 66 tavuun. Kahden kanavan testissä vastaanotettiin ensin 96 ja sitten 1 024 tapahtumaa. Aktivointi sisältää vastaanoton, työjonon odotukset ja tarkistukset. Ylläpito mitattiin erikseen kahden siirtymän aikataululla.
+
+Tuloksissa on yksi ajo kummallakin versiolla testitapausta kohti. Muistiluvut sisältävät testikehyksen ja viestin luonnin. Vertaa versioita saman rivin sisällä. Fyysisen releen vasteaikaa ei mitattu. Kolmen ryhmän kokeilu säästi vielä 126 tavua, mutta 96 tapahtuman viestin käsittely kesti 344 ms. Neljän ryhmän koonti jättää usein kutsutut tarkistukset erilleen.
+
+### Tarkistukset ja koonti
+
+Lähde- ja laiteversio läpäisivät kumpikin 66 Deno-testiä, yhdeksän Espruino-skenaariota ja kellotestit 1, 6, 15 ja 16 sekunnin korjauksille. Shellyllä kuuden sekunnin korjaus säilytti releet päällä ilman ylimääräisiä relekutsuja tai kirjoituksia. Aktiivinen tulo piti oman releensä päällä poiskytkennän yli vapautukseen asti. Myös 400 tapahtuman palautus kahdesta simuloidusta flash-lohkosta onnistui.
+
+Espruino 2v28:n Linux-tulkissa `process.memory().usage` laski uudelleenkytkennän jälkeen 1 799:stä 1 742:een. Suurin käsittelijöiden välillä mitattu arvo 1 024 tapahtuman latauksessa laski 4 117:stä 4 030:een. Kolme mittausta antoivat samat lukemat. Nämä ovat tulkin muistiyksiköitä. Vastaavan latauksen mediaani oli 13 vuorottelevassa vertailuparissa 476 ms ja 451 ms.
+
+Käytä Node.js:ää sekä paketteja `@babel/core` ja `terser`. Anna versio erikseen, sillä ilman argumenttia koonti tuottaa edelleen 4.1.6:n. Koonti säilyttää viisi ensimmäistä asetusriviä. Aja komennot projektin juuresta. Säilytä koko `daily`-hakemisto, sillä päivitystestit lukevat myös aiempia versioita.
+
+```bash
+node daily/build_shelly_416.cjs 3.0-rc1
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --memory
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --memory --min
+```
+
 ## Shelly MQTT 4.1.7
 
 [Lähdekoodi](porssari-shelly-v1-4.1.7.js) · [Tiivistetty laiteversio](porssari-shelly-v1-4.1.7.min.js) · [Koonti](build_shelly_416.cjs) · [Simulaatiot](porssari-shelly-v1.test.mjs)

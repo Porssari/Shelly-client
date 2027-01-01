@@ -3,13 +3,14 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const baseline = Deno.args.includes("--baseline");
-const peak = Deno.args.includes("--peak");
+const memory = Deno.args.includes("--memory");
+const peak = memory || Deno.args.includes("--peak");
 const ntp = peak || Deno.args.includes("--ntp");
 const optimized = ntp || Deno.args.includes("--optimized");
 const priority = optimized || Deno.args.includes("--priority");
 const split = priority || Deno.args.includes("--split");
-const version = peak ? "4.1.7" : ntp ? "4.1.6" : optimized ? "4.1.5" : priority ? "4.1.4"
-  : split ? "4.1.3" : baseline ? "4.1.1" : "4.1.2";
+const version = memory ? "3.0-rc1" : peak ? "4.1.7" : ntp ? "4.1.6" : optimized ? "4.1.5"
+  : priority ? "4.1.4" : split ? "4.1.3" : baseline ? "4.1.1" : "4.1.2";
 const suffix = Deno.args.includes("--min") ? ".min.js" : ".js";
 function loadScript(v) {
   return readFileSync(new URL(`./porssari-shelly-v1-${v}${suffix}`, import.meta.url), "utf8")
@@ -2214,6 +2215,89 @@ if (!baseline) {
   const rows = [[0, 0, null, null]];
   const dense = { ...densePlan(127), v: 2, settings: split ? undefined : 9, channels: split ? [[0, 0, null]] : rows };
   const retained = split ? [[metaTopic, meta({ channels: rows })], [scheduleTopic, dense]] : [[topic, dense]];
+
+  if (memory) {
+    Deno.test("early probe receives one final acknowledgement after the scheduled relay confirms", () => {
+      const e = setup({ clock: base + 900, deferRelay: true });
+      assert.equal(ask(e, oneRelay()).activation, "missing");
+      sendOneRelay(e);
+      assert.equal(e.acks.length, 1);
+      e.relayCallback({}, 0);
+      e.tick();
+      assert.equal(e.acks.length, 2);
+      assert.equal(e.acks[1].nonce, e.acks[0].nonce);
+      assert.equal(e.acks[1].activation, "activated");
+      assert.deepEqual(e.acks[1].channels[0], [0, 0, e.clock, "applied", 1]);
+    });
+
+    Deno.test("heartbeat 401 retires the binding and prevents offline schedule replay", () => {
+      const e = setup();
+      sendOneRelay(e);
+      e.credential = null;
+      e.advance(6000);
+      assert.equal(e.subscriptions.size, 0);
+      const boot = environment(e.storage, { config: e.config, clock: base + 900, mqtt: false, httpOffline: true });
+      boot.tick();
+      assert.deepEqual(boot.writes, []);
+      assert.equal(boot.requests.length, 0);
+    });
+
+    Deno.test("4.1.7 offline upgrade trims consumed bytes and plays through the 384-byte boundary", () => {
+      const prefix = "\x84\x07\x01\x84\x07\x00".repeat(63) + "\x84\x07\x01";
+      for (const [last, delta] of [["\x84\x07\x00", 900], ["\x80\x80\x01\x00", 16384]]) {
+        const old = environment(new Map(), {}, "4.1.7");
+        old.tick();
+        old.tick();
+        old.receive(metaTopic, meta({ channels: rows }));
+        const end = base + 127 * 900 + delta;
+        old.receive(scheduleTopic, schedule({
+          channels: [[0, 0, null]], count: 128, data: btoa(prefix + last), until: end + 1,
+        }));
+        const boot = environment(old.storage, {
+          config: old.config, mqtt: false, httpOffline: true, clock: base + 31 * 900,
+        });
+        boot.tick();
+        assert.equal(boot.physical[0], true);
+        // The next event is already decoded, so the first 32 records can be dropped.
+        if (delta === 900) assert.ok(boot.timelineBytes() <= 384 - 96);
+        boot.input(0, true);
+        boot.clock += 900;
+        boot.tick();
+        assert.equal(boot.physical[0], true);
+        boot.input(0, false);
+        assert.equal(boot.physical[0], false);
+        for (let i = 33; i <= 127; i++) {
+          boot.clock += 900;
+          boot.tick();
+          assert.equal(boot.physical[0], i % 2 === 1);
+        }
+        boot.clock = end;
+        boot.tick();
+        assert.equal(boot.physical[0], false);
+        assert.equal(boot.timelineBytes(), 0);
+        assert.equal(boot.chunkWrites, 0);
+      }
+    });
+
+    Deno.test("unchanged hourly fallback survives a plan replacement and offline reboot without rewriting prov", () => {
+      const e = setup();
+      const failsafe = { mode: "hours", state: 0, tz: "Europe/Helsinki", hours: [2 ** 12, 2 ** 13] };
+      e.receive(metaTopic, meta());
+      e.receive(scheduleTopic, schedule({ failsafe }));
+      e.failKey = "prov";
+      e.receive(metaTopic, meta({ rev: 406, schedule_rev: 128 }));
+      const p = schedule({ rev: 128, failsafe });
+      e.receive(scheduleTopic, p);
+      assert.equal(ask(e, p).activation, "activated");
+      const boot = environment(e.storage, { config: e.config, clock: p.until, mqtt: false, httpOffline: true });
+      boot.tick();
+      assert.deepEqual(boot.physical, [true, false]);
+      boot.localTime = "13:00";
+      boot.clock += 3600;
+      boot.tick();
+      assert.deepEqual(boot.physical, [false, true]);
+    });
+  }
 
   if (peak) {
     Deno.test("large compact schedules parse only their header and other JSON forms remain readable", () => {

@@ -2,6 +2,10 @@ const { readFileSync, writeFileSync } = require("node:fs");
 const { transformSync, types: t } = require("@babel/core");
 const { minify } = require("terser");
 
+const version = process.argv[2] ?? "4.1.6";
+if (!["4.1.6", "4.1.7", "3.0-rc1"].includes(version)) throw Error("Unsupported Shelly version");
+const compact = version === "3.0-rc1";
+
 // Each top-level function and its parameters consume permanent interpreter slots.
 // Only direct calls may share an entry point. Keep the hottest loops separate.
 const groups = [
@@ -15,9 +19,19 @@ const groups = [
   ["output", "driveInput", "localCall"],
 ];
 
+// Keep validation separate and put frequent MQTT and schedule calls first.
+const [validation, storage, maintenance, lookup, safety, mqtt, plans, relays] = groups;
+const [readBank, preparePlan, answerProbe, traverse] = plans;
+const dispatch = compact ? [
+  validation,
+  [...storage, ...lookup, ...relays],
+  [...mqtt.slice(0, 2), ...maintenance, ...mqtt.slice(2)],
+  [preparePlan, traverse, readBank, answerProbe, ...safety],
+] : groups;
+
 function combine(path) {
   const scope = path.scope;
-  for (const names of groups) {
+  for (const names of dispatch) {
     const id = scope.generateUidIdentifier("call");
     const op = scope.generateUidIdentifier("op");
     const args = [];
@@ -36,8 +50,9 @@ function combine(path) {
         fn.scope.rename(param.name, args[i].name);
       });
       const body = fn.node.body;
-      body.body.push(t.returnStatement());
       fn.remove();
+      if (compact && index === names.length - 1) return body;
+      body.body.push(t.returnStatement());
       return t.ifStatement(t.binaryExpression("===", op, t.numericLiteral(index)), body);
     });
     path.node.body.unshift(t.functionDeclaration(id, [op, ...args], t.blockStatement(branches)));
@@ -45,8 +60,6 @@ function combine(path) {
 }
 
 async function build() {
-  const version = process.argv[2] ?? "4.1.6";
-  if (!["4.1.6", "4.1.7"].includes(version)) throw Error("Unsupported Shelly version");
   const path = __dirname + "/porssari-shelly-v1-" + version;
   const source = readFileSync(path + ".js", "utf8");
   // The server fills the device-specific settings in the first five lines.
@@ -66,7 +79,7 @@ async function build() {
     babelrc: false, configFile: false, plugins: [{ visitor: { Program: combine } }],
   });
   const result = await minify(grouped.code, {
-    compress: { defaults: false, dead_code: true },
+    compress: { defaults: false, dead_code: true, booleans: compact, evaluate: compact },
     mangle: { toplevel: true, reserved: ["active"] },
     format: { max_line_len: 256 },
   });
