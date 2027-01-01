@@ -2,6 +2,36 @@
 
 Tämän kansion skriptit on tarkoitettu kehitykseen ja testaukseen. [Julkaistun version käyttöohje](../README.md) on projektin etusivulla. Suorita alla olevat komennot projektin juuresta.
 
+## Shelly MQTT 3.0-rc2
+
+[Lähdekoodi](porssari-shelly-v1-3.0-rc2.js) · [Tiivistetty laiteversio](porssari-shelly-v1-3.0-rc2.min.js) · [Koonti](build_shelly_416.cjs) · [Simulaatiot](porssari-shelly-v1.test.mjs)
+
+Versio 3.0-rc2 ottaa Shellyn omat MQTT-ilmoitukset käyttöön. Pörssärin aikataulut, kuittaukset ja tallennusmuoto säilyvät ennallaan. REST-heartbeatin `script_version` on `3.0-rc2`.
+
+Päivitä ensin välittäjän julkaisuoikeudet. Asenna sitten `porssari-shelly-v1-3.0-rc2.min.js` samaan skriptipaikkaan ja säilytä laitekohtaiset asetukset. Skripti korjaa rc1:n ilmoitusasetukset automaattisesti. Shelly voi vaatia uudelleenkäynnistyksen asetusten vaihtuessa.
+
+### Shellyn omat MQTT-ilmoitukset
+
+Skripti ottaa käyttöön [Shellyn molemmat ilmoitustavat](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Mqtt/). Salli välittäjällä laitteen julkaista seuraaviin aiheisiin oman `<topic_prefix>`-etuliitteensä alla. Nämä oikeudet täydentävät [Pörssärin aikataulun ja kuittausten oikeuksia](#julkaisu-ja-synkronointi).
+
+| Aihe | Sisältö |
+|---|---|
+| `<topic_prefix>/status/+` | Komponentin koko tila merkittävän muutoksen jälkeen (`status_ntf: true`) |
+| `<topic_prefix>/events/rpc` | `NotifyStatus`- ja `NotifyEvent`-ilmoitukset (`rpc_ntf: true`). Tilapäivitys voi sisältää pelkät muuttuneet kentät. |
+| `<topic_prefix>/online` | Laitteen MQTT-yhteyden tila |
+
+Pidä laitteen tilaukset aiheisiin `<topic_prefix>/rpc` ja `<topic_prefix>/command/#` estettyinä. Skripti poistaa käytöstä sekä saapuvat MQTT-RPC-kutsut (`enable_rpc: false`) että suorat komponenttikomennot (`enable_control: false`), jotta MQTT-ohjaus kulkee skriptin kautta. Aiemman asennuksen ilmoitusasetukset korjautuvat myös HTTPS-katkon aikana ilman tunnusten uudelleenkirjoitusta.
+
+### Koonti ja simulaatiot
+
+Käytä Node.js:ää sekä paketteja `@babel/core` ja `terser`. Täytä laitekohtaiset asetukset vasta koonnin jälkeen. Simulaatiot lukevat myös aiempia versioita ja testaavat päivityksen rc1:stä ilman HTTPS-yhteyttä, kaikkien neljän MQTT-asetuksen korjauksen ja ohjauksen skriptin kautta.
+
+```bash
+node daily/build_shelly_416.cjs 3.0-rc2
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --notifications
+deno test --allow-read=daily daily/porssari-shelly-v1.test.mjs -- --notifications --min
+```
+
 ## Shelly MQTT 3.0-rc1
 
 [Lähdekoodi](porssari-shelly-v1-3.0-rc1.js) · [Tiivistetty laiteversio](porssari-shelly-v1-3.0-rc1.min.js) · [Koonti](build_shelly_416.cjs) · [Simulaatiot](porssari-shelly-v1.test.mjs)

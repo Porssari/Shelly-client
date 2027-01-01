@@ -3,8 +3,8 @@ const { transformSync, types: t } = require("@babel/core");
 const { minify } = require("terser");
 
 const version = process.argv[2] ?? "4.1.6";
-if (!["4.1.6", "4.1.7", "3.0-rc1"].includes(version)) throw Error("Unsupported Shelly version");
-const compact = version === "3.0-rc1";
+const compact = version === "3.0-rc1" || version === "3.0-rc2";
+if (!compact && !["4.1.6", "4.1.7"].includes(version)) throw Error("Unsupported Shelly version");
 
 // Each top-level function and its parameters consume permanent interpreter slots.
 // Only direct calls may share an entry point. Keep the hottest loops separate.

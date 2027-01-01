@@ -3,13 +3,15 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 
 const baseline = Deno.args.includes("--baseline");
-const memory = Deno.args.includes("--memory");
+const nativeNotifications = Deno.args.includes("--notifications");
+const memory = nativeNotifications || Deno.args.includes("--memory");
 const peak = memory || Deno.args.includes("--peak");
 const ntp = peak || Deno.args.includes("--ntp");
 const optimized = ntp || Deno.args.includes("--optimized");
 const priority = optimized || Deno.args.includes("--priority");
 const split = priority || Deno.args.includes("--split");
-const version = memory ? "3.0-rc1" : peak ? "4.1.7" : ntp ? "4.1.6" : optimized ? "4.1.5"
+const version = nativeNotifications ? "3.0-rc2" : memory ? "3.0-rc1"
+  : peak ? "4.1.7" : ntp ? "4.1.6" : optimized ? "4.1.5"
   : priority ? "4.1.4" : split ? "4.1.3" : baseline ? "4.1.1" : "4.1.2";
 const suffix = Deno.args.includes("--min") ? ".min.js" : ".js";
 function loadScript(v) {
@@ -293,8 +295,8 @@ function setup(initial) {
   assert.equal(e.requests[0].payload.script_version, version);
   assert.equal(e.config.enable_rpc, false);
   assert.equal(e.config.enable_control, false);
-  assert.equal(e.config.rpc_ntf, false);
-  assert.equal(e.config.status_ntf, false);
+  assert.equal(e.config.rpc_ntf, nativeNotifications);
+  assert.equal(e.config.status_ntf, nativeNotifications);
   assert.equal(e.config.ssl_ca, "ca.pem");
   assertBaseTopics(e);
   return e;
@@ -756,21 +758,44 @@ Deno.test("an authenticated binding withdrawal blocks the old plan after reboot"
 });
 }
 
-Deno.test("managed MQTT disables native control locally even when HTTPS is offline", () => {
-  const e = setup();
-  const expected = { ...e.config };
-  e.httpOffline = true;
+Deno.test("managed MQTT repairs each control and notification flag even when HTTPS is offline", () => {
   const flags = ["enable_control", "enable_rpc", "rpc_ntf", "status_ntf"];
-  for (const key of flags) e.config[key] = true;
-  sendOn(e);
-  assert.deepEqual(e.writes, []);
-  e.advance(10000);
-  assert.deepEqual(e.config, expected);
-  assert.deepEqual(e.lastConfigKeys, flags);
-  assert.equal(e.configAttempts.length, 2);
-  sendOn(e);
-  assert.deepEqual(e.writes, [{ id: 0, on: true }]);
+  for (const key of flags) {
+    const e = setup();
+    const expected = { ...e.config };
+    e.httpOffline = true;
+    e.config[key] = !expected[key];
+    sendOn(e);
+    assert.deepEqual(e.writes, []);
+    e.advance(10000);
+    assert.deepEqual(e.config, expected);
+    assert.deepEqual(e.lastConfigKeys, flags);
+    assert.equal(e.configAttempts.length, 2);
+    sendOn(e);
+    assert.deepEqual(e.writes, [{ id: 0, on: true }]);
+  }
 });
+
+if (nativeNotifications) {
+  Deno.test("managed MQTT upgrade from 3.0-rc1 enables notifications once without accepting native commands", () => {
+    const old = environment(new Map(), {}, "3.0-rc1");
+    old.tick();
+    old.tick();
+    const boot = environment(old.storage, { config: old.config, httpOffline: true });
+    boot.advance(10000);
+    assert.deepEqual(boot.config, { ...old.config, rpc_ntf: true, status_ntf: true });
+    assert.equal(boot.configAttempts.length, 1);
+    assert.deepEqual(boot.lastConfigKeys, ["enable_control", "enable_rpc", "rpc_ntf", "status_ntf"]);
+    assertBaseTopics(boot);
+    const rpc = { method: "Switch.Set", params: { id: 0, on: true } };
+    boot.receive(device + "/rpc", rpc);
+    boot.receive(device + "/command/switch:0", "on");
+    boot.receive(metaTopic, meta({ ...rpc, channels: [[0, 1, 0, 1200]] }));
+    assert.deepEqual(boot.writes, []);
+    sendOn(boot);
+    assert.deepEqual(boot.writes, [{ id: 0, on: true }]);
+  });
+}
 
 Deno.test("delayed MQTT repair readback restores subscriptions without HTTPS or a second write", () => {
   const e = setup();
